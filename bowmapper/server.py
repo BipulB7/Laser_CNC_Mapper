@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import queue
+import threading
 import time
 from pathlib import Path
 
@@ -31,6 +32,16 @@ class AppState:
         self.laser = NoLaser(self.cfg, self.bus)
         self.machine.laser = None
         _install_factory_baseline()
+        threading.Thread(target=self._reanalyze_saved, name="reanalyze", daemon=True).start()
+
+    def _reanalyze_saved(self):
+        """Once at start-up: re-run saved sessions written by an older analysis version."""
+        try:
+            r = scan.reanalyze_all()
+            if r["reanalysed"]:
+                self.bus.publish("sessions_changed", {"reanalysed": r["reanalysed"]})
+        except Exception:
+            pass   # never block start-up; sessions are also brought up to date when opened
 
     def laser_position(self):
         m = self.machine
@@ -500,10 +511,9 @@ def sessions():
 @app.get("/api/sessions/{sid}")
 def session_get(sid: str):
     s = Session.open(sid)
-    res = s.results()
-    # locate runs are edge profiles, not a surface: never fit bow/warpage to them
-    if res is None and s.points() and s.meta().get("kind") != "locate":
-        res = scan.analyze_session(s)
+    # locate runs are edge profiles, not a surface: never fit bow/warpage to them.
+    # Results from an older analysis version are re-run here, keeping the session's choices.
+    res = scan.analyze_session(s) if scan.needs_reanalysis(s) else s.results()
     return {"meta": s.meta(), "recipe": s.recipe(), "results": res, "drift": s.drift(),
             "n_points": len(s.points())}
 
@@ -520,7 +530,7 @@ async def session_analyze(sid: str, request: Request):
     base = b.get("baseline")
     if base == "":
         base = None
-    res = await asyncio.to_thread(scan.analyze_session, s, base, bool(b.get("drift", True)))
+    res = await asyncio.to_thread(scan.analyze_session, s, base, bool(b.get("drift", True)), bool(b.get("clean", True)))
     s.update_meta(baseline=base)
     return ok(results=res)
 

@@ -259,7 +259,7 @@ def scan_body(machine: Machine, laser, bus, job: Job, recipe: dict, defaults: di
         done = len(sess.points())
         summary = None
         try:
-            res = analyze_session(sess, drift_correct=True)
+            res = analyze_session(sess, drift_correct=True, clean=True)
             o = res.get("overall", {})
             if o.get("ok"):
                 summary = {k: o.get(k) for k in ("bow_um", "warpage_pv_um", "tilt_mrad", "rms_um", "shape")}
@@ -285,21 +285,56 @@ def _drift(machine, laser, job, sess, r, dp, k, after_i, t0, feed) -> int:
     return k + 1
 
 
-def analyze_session(sess: Session, baseline_id: str | None = "meta", drift_correct: bool = True) -> dict:
+def analyze_session(sess: Session, baseline_id: str | None = "meta", drift_correct: bool | None = None,
+                    clean: bool | None = None) -> dict:
+    """Analyse a session and save results.json. None = use the session's saved choice (default on)."""
     meta = sess.meta()
     if baseline_id == "meta":
         baseline_id = meta.get("baseline")
+    if drift_correct is None:
+        drift_correct = bool(meta.get("drift_correct", True))
+    if clean is None:
+        clean = bool(meta.get("clean", True))
     base_pts = None
     if baseline_id:
         try:
             base_pts = Session.open(baseline_id).points()
         except FileNotFoundError:
             base_pts = None
-    res = analysis.analyze(sess.points(), sess.drift(), base_pts, drift_correct=drift_correct)
+    res = analysis.analyze(sess.points(), sess.drift(), base_pts, drift_correct=drift_correct, clean=clean)
     res["baseline_id"] = baseline_id if base_pts else None
     res["session"] = sess.id
     sess.save_results(res)
+    o = res.get("overall", {})
+    upd = {"clean": clean, "drift_correct": drift_correct}
+    if o.get("ok"):
+        upd["summary"] = {k: o.get(k) for k in ("bow_um", "warpage_pv_um", "tilt_mrad", "rms_um", "shape")}
+    sess.update_meta(**upd)
     return res
+
+
+def needs_reanalysis(sess: Session) -> bool:
+    """True when results.json is missing or was written by an older analysis version."""
+    meta = sess.meta()
+    if meta.get("kind") == "locate" or meta.get("status") == "running" or not sess.points():
+        return False
+    res = sess.results()
+    return res is None or res.get("analysis_version") != analysis.ANALYSIS_VERSION
+
+
+def reanalyze_all() -> dict:
+    """Bring every saved session up to the current analysis (keeps each session's baseline/drift/clean choice)."""
+    from .sessions import list_sessions
+    done, failed = 0, 0
+    for s in list_sessions():
+        try:
+            sess = Session.open(s["id"])
+            if needs_reanalysis(sess):
+                analyze_session(sess)
+                done += 1
+        except Exception:
+            failed += 1
+    return {"reanalysed": done, "failed": failed}
 
 
 def start_scan(machine: Machine, laser, bus, recipe: dict) -> Job:

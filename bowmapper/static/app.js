@@ -1114,13 +1114,28 @@ async function selectSession(sid) {
   $('#s-detail').innerHTML = '<div class="muted">Loading…</div>';
   try { const j = await api(`/api/sessions/${encodeURIComponent(sid)}`); showSession(j); } catch (_) { }
 }
+function cleanSummary(c) {
+  if (!c) return 'Cleaning: not run (re-analyse to apply)';
+  if (!c.applied) return 'Cleaning: off (raw data)';
+  const g = c.groups || [];
+  if (!g.length) return 'Cleaning: on · nothing to replace';
+  const cnt = (k) => g.filter((x) => x.kind === k);
+  const part = (k, word) => { const a = cnt(k); return a.length ? `${a.length} ${word}${a.length > 1 ? 's' : ''} (${a.reduce((s, x) => s + x.n, 0)} pts)` : ''; };
+  const rep = [part('spike', 'spike'), part('raised line', 'raised line')].filter(Boolean).join(', ');
+  const gap = part('gap (kept 50%)', 'gap streak');
+  const tip = g.slice(0, 12).map((x) => `${x.kind}: X ${fmt(x.x[0], 1)}–${fmt(x.x[1], 1)}, Y ${fmt(x.y[0], 1)}–${fmt(x.y[1], 1)}, ${fmt(x.d_um, 0)} µm`).join('\n');
+  return `<span title="${esc(tip)}">Cleaning: on · ${rep ? `replaced ${rep}` : ''}${rep && gap ? ' · ' : ''}${gap ? `${gap} kept at half depth` : ''}</span>`;
+}
 function metricRows(o) {
   if (!o || !o.ok) return `<div class="muted small">${esc((o && o.reason) || 'Not enough valid points.')}</div>`;
+  const raw = o.raw || null;   // present when cleaning changed points: show the raw-data value alongside
+  const rw = (k, d, u) => (raw && raw[k] != null ? ` <span class="muted small">(raw ${fmt(raw[k], d)}${u})</span>` : '');
+  const rad = (v) => (v != null ? fmt(v, 1) : '--');
   const r = [
-    ['Bow (signed)', o.bow_um != null ? `${fmt(o.bow_um, 2)} µm` : '--'], ['Shape', o.shape || '--'],
-    ['Warpage (PV after plane)', `${fmt(o.warpage_pv_um, 2)} µm`], ['RMS after plane', `${fmt(o.rms_um, 2)} µm`],
+    ['Bow (signed)', o.bow_um != null ? `${fmt(o.bow_um, 2)} µm${rw('bow_um', 2, ' µm')}` : '--'], ['Shape', o.shape || '--'],
+    ['Warpage (PV after plane)', `${fmt(o.warpage_pv_um, 2)} µm${rw('warpage_pv_um', 2, ' µm')}`], ['RMS after plane', `${fmt(o.rms_um, 2)} µm${rw('rms_um', 2, ' µm')}`],
     ['Tilt', `${fmt(o.tilt_mrad, 3)} mrad @ ${fmt(o.tilt_dir_deg, 0)}°`], ['Slope X / Y', `${fmt(o.slope_x_um_per_mm, 3)} / ${fmt(o.slope_y_um_per_mm, 3)} µm/mm`],
-    ['Radius X / Y (− = dome)', `${o.radius_x_m != null ? fmt(o.radius_x_m, 1) : '--'} / ${o.radius_y_m != null ? fmt(o.radius_y_m, 1) : '--'} m`],
+    ['Radius X / Y (+ = dome)', `${rad(o.radius_x_m)} / ${rad(o.radius_y_m)} m${raw ? ` <span class="muted small">(raw ${rad(raw.radius_x_m)} / ${rad(raw.radius_y_m)} m)</span>` : ''}`],
     ['Twist', o.twist_um != null ? `${fmt(o.twist_um, 2)} µm` : '--'], ['Valid points', `${o.n_valid} / ${o.n_points ?? o.n_valid}`],
   ];
   return `<dl class="kv">${r.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
@@ -1185,7 +1200,8 @@ function showSession(j) {
     ${metricRows(o)}
     ${regs.length > 1 ? `<div class="tablewrap"><table><thead><tr><th>Region</th><th class="n">Bow µm</th><th class="n">PV µm</th><th class="n">Tilt mrad</th><th class="n">Step vs first µm</th></tr></thead><tbody>${regs.map((r) => `<tr><td>${esc(r.region)}</td><td class="n">${fmt(r.bow_um, 2)}</td><td class="n">${fmt(r.warpage_pv_um, 2)}</td><td class="n">${fmt(r.tilt_mrad, 3)}</td><td class="n">${fmt(r.step_vs_first_um, 2)}</td></tr>`).join('')}</tbody></table></div>` : ''}
     <div class="small muted">Drift correction: ${corr.drift && corr.drift.applied ? `on (${corr.drift.n} checks, span ${fmt(corr.drift.span_um, 2)} µm)` : 'off'} · Baseline: ${corr.baseline && corr.baseline.applied ? `subtracted (flat PV ${fmt(corr.baseline.baseline_pv_um, 2)} µm)` : 'none'}${res.flags && Object.keys(res.flags).length ? ` · Flags: ${Object.entries(res.flags).map(([k, v]) => `${esc(k)} ${v}`).join(', ')}` : ''}</div>
-    <div class="row"><select id="sd-base" class="grow">${baseOpts}</select><label class="chk small"><input type="checkbox" id="sd-drift" ${corr.drift && corr.drift.applied === false && corr.drift.n ? '' : 'checked'}> Drift</label><button class="btn sm" id="sd-re">Re-analyse</button></div>
+    <div class="small muted">${cleanSummary(corr.cleaning)}</div>
+    <div class="row"><select id="sd-base" class="grow">${baseOpts}</select><label class="chk small"><input type="checkbox" id="sd-drift" ${corr.drift && corr.drift.applied === false && corr.drift.n ? '' : 'checked'}> Drift</label><label class="chk small" title="Replace dust spikes and raised streaks; keep sunken streaks (die/XCD seams) at half depth"><input type="checkbox" id="sd-clean" ${corr.cleaning && corr.cleaning.applied === false ? '' : 'checked'}> Clean</label><button class="btn sm" id="sd-re">Re-analyse</button></div>
     <div class="row"><button class="btn primary" id="sd-plot">Show plot</button><button class="btn" id="sd-map">Show on bed map</button><span class="grow"></span>
       <a class="btn sm ghost" href="/api/sessions/${encodeURIComponent(m.id)}/file/points.csv">points.csv</a>
       <a class="btn sm ghost" href="/api/sessions/${encodeURIComponent(m.id)}/file/results.json">results.json</a>
@@ -1204,7 +1220,7 @@ function showSession(j) {
       setCenter('map'); Map2.fitJob();
     } catch (_) { }
   };
-  $('#sd-re').onclick = async () => { try { await post(`/api/sessions/${encodeURIComponent(m.id)}/analyze`, { baseline: $('#sd-base').value, drift: $('#sd-drift').checked }); selectSession(m.id); loadSessions(); toast('ok', 'Re-analysed.'); } catch (_) { } };
+  $('#sd-re').onclick = async () => { try { await post(`/api/sessions/${encodeURIComponent(m.id)}/analyze`, { baseline: $('#sd-base').value, drift: $('#sd-drift').checked, clean: $('#sd-clean').checked }); selectSession(m.id); loadSessions(); toast('ok', 'Re-analysed.'); } catch (_) { } };
   $('#sd-folder').onclick = () => post('/api/open_folder', { which: m.id }).catch(() => { });
   $('#sd-del').onclick = async () => { if (!confirm(`Delete session ${m.name}? (moved to scans/_deleted)`)) return; await api(`/api/sessions/${encodeURIComponent(m.id)}`, undefined, 'DELETE').catch(() => { }); S.selSession = null; $('#s-detail').innerHTML = '<div class="muted">Select a session.</div>'; loadSessions(); };
   $('#sd-cmpgo').onclick = async () => {

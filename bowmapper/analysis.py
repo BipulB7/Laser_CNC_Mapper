@@ -7,6 +7,13 @@ Conventions
             corners), after removing the best-fit plane. Positive = dome
             (centre high, convex toward the laser), negative = dish.
   warpage = peak-to-valley of the residual after removing the best-fit plane.
+  radius  = principal-axis radius of the fitted quadratic, signed like bow:
+            positive = dome, negative = dish.
+
+Cleaning (on by default, see clean_points): before the metrics are computed, single-point
+spikes (dust) and short raised lines are replaced by the median of their good neighbours,
+and short sunken lines (likely seams between dies/XCDs) are kept at half depth. Metrics
+are reported on the cleaned surface, with the raw-data values alongside in overall["raw"].
 """
 
 from __future__ import annotations
@@ -15,13 +22,22 @@ import math
 
 import numpy as np
 
+ANALYSIS_VERSION = 2          # bump when results change, so saved sessions are re-analysed
+CLEAN_LINE_UM = 25.0          # a streak point stands out from its row by more than this
+CLEAN_LINE_MIN_PTS = 3        # ...for at least this many points in a column
+CLEAN_SPIKE_MIN_UM = 30.0     # spike threshold floor
+CLEAN_SPIKE_MADS = 5.0        # spike threshold = max(floor, this x robust sigma of the local residual)
 
-def _valid(points: list[dict], key: str = "height_mm"):
+
+def _valid(points: list[dict], key: str = "height_mm", die_axes: bool = False):
+    """x, y, h of the valid points. die_axes: use the scan's own (u, v) frame, aligned to the
+    located part outline, when every valid point has it; otherwise work XY."""
     rows = [p for p in points if p.get(key) not in (None, "") and _isnum(p.get(key))]
     if not rows:
         return np.empty(0), np.empty(0), np.empty(0), rows
-    x = np.array([float(p["x_work"]) for p in rows])
-    y = np.array([float(p["y_work"]) for p in rows])
+    ux, vy = ("u", "v") if die_axes and all(_isnum(p.get("u")) and _isnum(p.get("v")) for p in rows) else ("x_work", "y_work")
+    x = np.array([float(p[ux]) for p in rows])
+    y = np.array([float(p[vy]) for p in rows])
     h = np.array([float(p[key]) for p in rows])
     return x, y, h, rows
 
@@ -75,10 +91,10 @@ def surface_metrics(x, y, h) -> dict:
         out.update({
             "bow_um": float(bow),
             "shape": "dome (centre high)" if bow > 0 else "dish (centre low)",
-            "curv_x_per_m": float(2 * cxx * 1000),
-            "curv_y_per_m": float(2 * cyy * 1000),
-            "radius_x_m": float(1 / (2 * cxx) / 1000) if abs(cxx) > 1e-12 else None,
-            "radius_y_m": float(1 / (2 * cyy) / 1000) if abs(cyy) > 1e-12 else None,
+            "curv_x_per_m": float(-2 * cxx * 1000),          # + = dome, like bow
+            "curv_y_per_m": float(-2 * cyy * 1000),
+            "radius_x_m": float(-1 / (2 * cxx) / 1000) if abs(cxx) > 1e-12 else None,
+            "radius_y_m": float(-1 / (2 * cyy) / 1000) if abs(cyy) > 1e-12 else None,
             "twist_um": float(cxy * hx * hy * 1000),
             "quad_fit_rms_um": float(np.sqrt(np.mean((h - A @ q) ** 2)) * 1000),
         })
@@ -91,7 +107,7 @@ def surface_metrics(x, y, h) -> dict:
             half = (t.max() - t.min()) / 2
             bow = -p[0] * half * half * 1000
             out.update({"bow_um": float(bow), "shape": "dome (centre high)" if bow > 0 else "dish (centre low)",
-                        "radius_m": float(1 / (2 * p[0]) / 1000) if abs(p[0]) > 1e-12 else None})
+                        "radius_m": float(-1 / (2 * p[0]) / 1000) if abs(p[0]) > 1e-12 else None})
     return out
 
 
@@ -111,12 +127,14 @@ def grid_maps(points: list[dict], key: str = "height_mm") -> list[dict]:
         ys = [None] * ny
         raw = [[None] * nx for _ in range(ny)]
         res = [[None] * nx for _ in range(ny)]
+        cflag = [[0] * nx for _ in range(ny)]
         x, y, h, vrows = _valid(rows, key)
         plane = plane_fit(x, y, h) if len(h) >= 3 else None
         for p in rows:
             ix, iy = int(p["ix"]), int(p["iy"])
             xs[ix] = float(p["u"]) if _isnum(p.get("u")) else float(p["x_work"])
             ys[iy] = float(p["v"]) if _isnum(p.get("v")) else float(p["y_work"])
+            cflag[iy][ix] = {"replaced": 1, "gap50": 2}.get(p.get("clean") or "", 0)
             v = p.get(key)
             if _isnum(v):
                 v = float(v)
@@ -124,8 +142,138 @@ def grid_maps(points: list[dict], key: str = "height_mm") -> list[dict]:
                 if plane is not None:
                     a, b, c = plane
                     res[iy][ix] = round((v - (a * float(p["x_work"]) + b * float(p["y_work"]) + c)) * 1000, 3)
-        out.append({"region": name, "x": xs, "y": ys, "height_mm": raw, "residual_um": res})
+        out.append({"region": name, "x": xs, "y": ys, "height_mm": raw, "residual_um": res, "clean_flag": cflag})
     return out
+
+
+# ------------------------------------------------------------------ cleaning
+def _nanmed(vals) -> float:
+    vals = [v for v in vals if math.isfinite(v)]
+    return float(np.median(vals)) if vals else math.nan
+
+
+def _plane_grid(H, X, Y, mask):
+    m = mask & np.isfinite(H)
+    if m.sum() < 3:
+        return np.zeros_like(H)
+    a, b, c = plane_fit(X[m], Y[m], H[m])
+    return a * X + b * Y + c
+
+
+def clean_points(points: list[dict], key: str = "height_mm") -> tuple[list[dict], dict]:
+    """Replace dust spikes and raised streaks; keep sunken streaks (likely die/XCD seams) at half depth.
+
+    Works per region on the scan grid (ix, iy). Returns new point dicts with `key` cleaned,
+    the original kept in `<key>_raw`, and `clean` = "replaced" / "gap50" on changed points.
+    Regions without a usable grid (line scans, point lists) are passed through unchanged.
+    """
+    out = [dict(p) for p in points]
+    info = {"applied": True, "n_replaced": 0, "n_gap_half": 0, "groups": [], "regions": []}
+    regions: dict[str, list[int]] = {}
+    for k, p in enumerate(out):
+        regions.setdefault(p.get("region") or "Region", []).append(k)
+    for name, idx in regions.items():
+        try:
+            ij = [(int(out[k]["iy"]), int(out[k]["ix"])) for k in idx]
+        except (KeyError, ValueError, TypeError):
+            continue
+        ny = max(i for i, _ in ij) + 1
+        nx = max(j for _, j in ij) + 1
+        if nx < 5 or ny < 5:
+            continue
+        H = np.full((ny, nx), np.nan)
+        X = np.full((ny, nx), np.nan)
+        Y = np.full((ny, nx), np.nan)
+        K = np.full((ny, nx), -1, int)
+        for k, (i, j) in zip(idx, ij):
+            p = out[k]
+            if _isnum(p.get(key)) and _isnum(p.get("x_work")) and _isnum(p.get("y_work")):
+                H[i, j] = float(p[key]) * 1000          # um
+                X[i, j] = float(p["x_work"])
+                Y[i, j] = float(p["y_work"])
+                K[i, j] = k
+        ok = np.isfinite(H)
+        if ok.sum() < 25:
+            continue
+        lev = H - _plane_grid(H, X, Y, ok)
+        # (1) streaks: runs down a column that stand out from their own row (+-2 cols)
+        dh = np.full_like(H, np.nan)
+        for i in range(ny):
+            for j in range(nx):
+                if ok[i, j]:
+                    dh[i, j] = lev[i, j] - _nanmed([lev[i, b] for b in range(max(0, j - 2), min(nx, j + 3)) if b != j])
+        flag = np.zeros_like(ok)
+        for j in range(1, nx - 1):          # edge columns only have one-sided neighbours: skip
+            i = 0
+            while i < ny:
+                s0 = np.sign(dh[i, j]) if math.isfinite(dh[i, j]) else 0
+                k2 = i
+                while k2 < ny and math.isfinite(dh[k2, j]) and abs(dh[k2, j]) > CLEAN_LINE_UM and np.sign(dh[k2, j]) == s0:
+                    k2 += 1
+                if k2 - i >= CLEAN_LINE_MIN_PTS:
+                    flag[i:k2, j] = True
+                i = max(k2, i + 1)
+        # (2) spikes: single points far from their 5x5 neighbourhood
+        med = np.full_like(H, np.nan)
+        for i in range(ny):
+            for j in range(nx):
+                if ok[i, j]:
+                    med[i, j] = _nanmed([lev[a, b] for a in range(max(0, i - 2), min(ny, i + 3))
+                                         for b in range(max(0, j - 2), min(nx, j + 3)) if (a, b) != (i, j) and not flag[a, b]])
+        d = lev - med
+        good = ok & ~flag & np.isfinite(d)
+        mad = 1.4826 * float(np.median(np.abs(d[good]))) if good.any() else 0.0
+        thr = max(CLEAN_SPIKE_MIN_UM, CLEAN_SPIKE_MADS * mad)
+        flag |= ok & np.isfinite(d) & (np.abs(d) > thr)
+        if not flag.any():
+            info["regions"].append({"region": name, "thr_um": round(thr, 1), "n": 0})
+            continue
+        # re-level without the flagged points, then fill each flagged point from its good neighbours
+        lev = H - _plane_grid(H, X, Y, ok & ~flag)
+        clean = lev.copy()
+        for i, j in zip(*np.where(flag)):
+            clean[i, j] = _nanmed([lev[a, b] for a in range(max(0, i - 2), min(ny, i + 3))
+                                   for b in range(max(0, j - 2), min(nx, j + 3)) if ok[a, b] and not flag[a, b]])
+            if not math.isfinite(clean[i, j]):
+                clean[i, j] = lev[i, j]
+        # group flagged points (8-connected); sunken lines keep half their depth
+        seen = np.zeros_like(flag)
+        nreg = 0
+        for i0, j0 in zip(*np.where(flag)):
+            if seen[i0, j0]:
+                continue
+            stack, g = [(i0, j0)], []
+            while stack:
+                a, b = stack.pop()
+                if seen[a, b]:
+                    continue
+                seen[a, b] = True
+                g.append((a, b))
+                for di in (-1, 0, 1):
+                    for dj in (-1, 0, 1):
+                        a2, b2 = a + di, b + dj
+                        if 0 <= a2 < ny and 0 <= b2 < nx and flag[a2, b2] and not seen[a2, b2]:
+                            stack.append((a2, b2))
+            dd = float(np.mean([lev[p] - clean[p] for p in g]))
+            line = len(g) >= CLEAN_LINE_MIN_PTS
+            gap = line and dd < 0
+            for a, b in g:
+                if gap:
+                    clean[a, b] += 0.5 * (lev[a, b] - clean[a, b])
+                k = K[a, b]
+                p = out[k]
+                p[key + "_raw"] = p[key]
+                p[key] = float((H[a, b] + clean[a, b] - lev[a, b]) / 1000)
+                p["clean"] = "gap50" if gap else "replaced"
+                nreg += 1
+                info["n_gap_half" if gap else "n_replaced"] += 1
+            xs = [X[p] for p in g]
+            ys = [Y[p] for p in g]
+            info["groups"].append({"region": name, "n": len(g), "kind": "gap (kept 50%)" if gap else ("raised line" if line else "spike"),
+                                   "d_um": round(dd, 1), "x": [round(min(xs), 2), round(max(xs), 2)], "y": [round(min(ys), 2), round(max(ys), 2)]})
+        info["regions"].append({"region": name, "thr_um": round(thr, 1), "n": nreg})
+    info["groups"].sort(key=lambda g: -g["n"])
+    return out, info
 
 
 # ------------------------------------------------------------------ corrections
@@ -202,8 +350,11 @@ def _typical_pitch(x, y) -> float:
 
 
 # ------------------------------------------------------------------ session-level
+_RAW_KEYS = ("bow_um", "warpage_pv_um", "rms_um", "radius_x_m", "radius_y_m", "twist_um", "quad_fit_rms_um")
+
+
 def analyze(points: list[dict], drift: list[dict] | None = None, baseline: list[dict] | None = None,
-            drift_correct: bool = True) -> dict:
+            drift_correct: bool = True, clean: bool = True) -> dict:
     pts = [dict(p) for p in points]
     info: dict = {}
     if drift_correct and drift:
@@ -214,20 +365,33 @@ def analyze(points: list[dict], drift: list[dict] | None = None, baseline: list[
         pts, info["baseline"] = baseline_correction(pts, baseline)
     else:
         info["baseline"] = {"applied": False}
-    x, y, h, rows = _valid(pts)
-    overall = surface_metrics(x, y, h)
-    overall["n_points"] = len(pts)
-    regions = []
+    raw_pts = pts
+    if clean:
+        pts, info["cleaning"] = clean_points(pts)
+    else:
+        info["cleaning"] = {"applied": False}
+    changed = bool(clean and (info["cleaning"]["n_replaced"] or info["cleaning"]["n_gap_half"]))
     names = []
     for p in pts:
         r = p.get("region") or "Region"
         if r not in names:
             names.append(r)
+    one = len(names) == 1          # (u, v) is per region, so only use it overall for a single region
+    x, y, h, rows = _valid(pts, die_axes=one)
+    overall = surface_metrics(x, y, h)
+    overall["n_points"] = len(pts)
+    if changed and overall.get("ok"):
+        rm = surface_metrics(*_valid(raw_pts, die_axes=one)[:3])
+        overall["raw"] = {k: rm.get(k) for k in _RAW_KEYS}
+    regions = []
     first_mean = None
     for name in names:
         sub = [p for p in pts if (p.get("region") or "Region") == name]
-        rx, ry, rh, _ = _valid(sub)
+        rx, ry, rh, _ = _valid(sub, die_axes=True)
         m = surface_metrics(rx, ry, rh)
+        if changed and m.get("ok") and any(p.get("clean") for p in sub):
+            rm = surface_metrics(*_valid([p for p in raw_pts if (p.get("region") or "Region") == name], die_axes=True)[:3])
+            m["raw"] = {k: rm.get(k) for k in _RAW_KEYS}
         m["region"] = name
         m["n_points"] = len(sub)
         if m.get("ok"):
@@ -242,6 +406,7 @@ def analyze(points: list[dict], drift: list[dict] | None = None, baseline: list[
             for k in f.split():
                 flags[k] = flags.get(k, 0) + 1
     return {
+        "analysis_version": ANALYSIS_VERSION,
         "overall": overall,
         "regions": regions,
         "corrections": info,
