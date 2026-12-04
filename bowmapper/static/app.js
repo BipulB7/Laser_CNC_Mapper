@@ -1140,13 +1140,36 @@ function metricRows(o) {
   ];
   return `<dl class="kv">${r.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
 }
+/* rename a measurement: only the display name changes; the session id / folder stay, so baselines and compares still work */
+function nameHead(m) {
+  return `<div class="row grow" id="sd-namebox"><h3 id="sd-name">${esc(m.name)}</h3>${m.status === 'running' ? '' : '<button class="btn sm ghost" id="sd-ren" title="Rename this measurement">Rename</button>'}</div>`;
+}
+function origLine(m) { return m.original_name && m.original_name !== m.name ? `<div class="small muted">Originally “${esc(m.original_name)}”</div>` : ''; }
+function wireRename(m) {
+  const b = $('#sd-ren'); if (!b) return;
+  b.onclick = () => {
+    $('#sd-namebox').innerHTML = `<input type="text" id="sd-nin" class="grow" maxlength="120" value="${esc(m.name)}" aria-label="New name"><button class="btn sm primary" id="sd-nok">Save</button><button class="btn sm ghost" id="sd-nx">Cancel</button>`;
+    const inp = $('#sd-nin'); inp.focus(); inp.select();
+    let busy = false;
+    const save = async () => {
+      const name = inp.value.trim().replace(/\s+/g, ' ');
+      if (busy) return;
+      if (!name || name === m.name) { selectSession(m.id); return; }
+      busy = true;
+      try { await post(`/api/sessions/${encodeURIComponent(m.id)}/rename`, { name }); toast('ok', `Renamed to “${name}”.`); } catch (_) { busy = false; return; }
+      selectSession(m.id);
+    };
+    $('#sd-nok').onclick = save; $('#sd-nx').onclick = () => selectSession(m.id);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') save(); else if (e.key === 'Escape') selectSession(m.id); };
+  };
+}
 function showLocateSession(j) {
   const m = j.meta, f = (j.results && j.results.locate) || null;
   const rows = f ? [['Source', f.source || '--'], ['Centre (machine)', f.center_machine ? `${fmt(f.center_machine[0], 3)}, ${fmt(f.center_machine[1], 3)}` : '--'],
     ['Size', `${fmt(f.width, 3)} × ${fmt(f.height, 3)} mm`], ['Rotation', `${fmt(f.angle_deg, 3)}°`], ['Edge angle spread', `${fmt(f.angle_spread_deg, 3)}°`]] : [];
   if (f && f.change_from_previous_mm) rows.push(['Moved vs previous outline', `centre ${fmt(f.change_from_previous_mm.centre[0], 3)}, ${fmt(f.change_from_previous_mm.centre[1], 3)} · size ${fmt(f.change_from_previous_mm.size[0], 3)} / ${fmt(f.change_from_previous_mm.size[1], 3)} mm`]);
   $('#s-detail').innerHTML = `
-    <div class="sec-h"><h3>${esc(m.name)}</h3><span class="badge ${m.status === 'done' ? 'ok' : 'err'}">${esc(m.status)}</span></div>
+    <div class="sec-h">${nameHead(m)}<span class="badge ${m.status === 'done' ? 'ok' : 'err'}">${esc(m.status)}</span></div>${origLine(m)}
     <div class="small muted">${esc(m.created)} · edge profiles · ${j.n_points} readings</div>
     ${m.error ? `<div class="small" style="color:var(--err)">${esc(m.error)}</div>` : ''}
     ${rows.length ? `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` : ''}
@@ -1154,6 +1177,7 @@ function showLocateSession(j) {
     <div class="row"><button class="btn primary" id="sd-plot">Show profiles</button><button class="btn" id="sd-map">Show on bed map</button><span class="grow"></span>
       <a class="btn sm ghost" href="/api/sessions/${encodeURIComponent(m.id)}/file/points.csv">points.csv</a>
       <button class="btn sm ghost danger" id="sd-del">Delete</button></div>`;
+  wireRename(m);
   $('#sd-plot').onclick = async () => {
     try { const pj = await api(`/api/sessions/${encodeURIComponent(m.id)}/points`); S.rv.data = { ...j, points: pj.points }; setCenter('results'); } catch (_) { }
   };
@@ -1194,7 +1218,7 @@ function showSession(j) {
   const baseOpts = '<option value="">No baseline</option>' + S.sessions.filter((s) => s.kind === 'baseline' && s.id !== m.id).map((s) => `<option value="${esc(s.id)}"${(res.baseline_id || '') === s.id ? ' selected' : ''}>${esc(s.name)} · ${esc((s.created || '').slice(0, 16))}</option>`).join('');
   const cmpOpts = S.sessions.filter((s) => s.id !== m.id).map((s) => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc((s.created || '').slice(5, 16))}</option>`).join('');
   $('#s-detail').innerHTML = `
-    <div class="sec-h"><h3>${esc(m.name)}</h3><span class="badge ${m.status === 'done' ? 'ok' : 'warn'}">${esc(m.status)}</span></div>
+    <div class="sec-h">${nameHead(m)}<span class="badge ${m.status === 'done' ? 'ok' : 'warn'}">${esc(m.status)}</span></div>${origLine(m)}
     <div class="small muted">${esc(m.created)} · ${esc(m.kind)}${m.sample_id ? ` · ${esc(m.sample_id)}` : ''} · ${j.n_points} points${m.duration_s ? ` · ${dur(m.duration_s)}` : ''}${m.error ? ` · <span style="color:var(--err)">${esc(m.error)}</span>` : ''}</div>
     ${m.notes ? `<div class="small">${esc(m.notes)}</div>` : ''}
     ${metricRows(o)}
@@ -1210,6 +1234,7 @@ function showSession(j) {
     <div class="row"><select id="sd-cmp" class="grow"><option value="">Compare with…</option>${cmpOpts}</select><button class="btn sm" id="sd-cmpgo">Compare</button></div>
     <div id="sd-cmpres" class="small"></div>
     <div class="row"><span class="grow"></span><button class="btn sm ghost danger" id="sd-del">Delete session</button></div>`;
+  wireRename(m);
   $('#sd-plot').onclick = () => { S.rv.data = j; setCenter('results'); };
   $('#sd-map').onclick = async () => {
     try {

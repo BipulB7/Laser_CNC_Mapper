@@ -80,6 +80,32 @@ class Session:
             with open(self.path / fname, "a", newline="", encoding="utf-8") as f:
                 csv.writer(f).writerow([_fmt(row.get(k)) for k in fields])
 
+    def rename(self, name: str) -> dict:
+        """Change the display name. The folder / session id stays the same, so baseline links,
+        compares and saved results keep pointing at it. The first name is kept as `original_name`."""
+        name = " ".join(str(name or "").split())
+        if not name:
+            raise ValueError("Name cannot be empty.")
+        if len(name) > 120:
+            raise ValueError("Name is too long (120 characters max).")
+        with self._lock:
+            m = self.meta()
+            if m.get("status") == "running":
+                raise ValueError("Wait for the scan to finish before renaming it.")
+            if name != m.get("name"):
+                m.setdefault("original_name", m.get("name"))
+                m["name"] = name
+                m["renamed"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                self.write_meta(m)
+            return m
+
+    def download_stem(self) -> str:
+        """File-name prefix for downloads: the session id, or its timestamp + the new name once renamed."""
+        m = self.meta()
+        if m.get("original_name") is None or m.get("name") == m.get("original_name"):
+            return self.id
+        return f"{self.id[:15]}_{slug(m['name'])}"
+
     def add_point(self, row: dict) -> None:
         self._append("points.csv", POINT_FIELDS, row)
 

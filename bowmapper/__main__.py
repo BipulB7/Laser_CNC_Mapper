@@ -19,7 +19,14 @@ def main() -> None:
     import socket
     import urllib.request
 
+    import os
+
+    posix = os.name != "nt"
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if posix:
+        # Like uvicorn: without this, Linux refuses the port for ~60 s after a restart (old connections
+        # in TIME_WAIT) even though nothing is listening. It still fails if another server is listening.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         probe.bind((a.host, a.port))
     except OSError:
@@ -27,14 +34,20 @@ def main() -> None:
         try:
             urllib.request.urlopen(url + "api/state", timeout=2)
             print(f"\n  Bow Mapper is already running at {url} - opening it.")
-            print("  To start fresh (e.g. reset the simulator): close the other Bow Mapper window,")
-            print("  or run this in PowerShell, then start again:")
-            print(f"    Get-NetTCPConnection -LocalPort {a.port} -State Listen | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force }}\n")
+            print("  To start fresh (e.g. reset the simulator): stop the other Bow Mapper first:")
+            if posix:
+                print('    pkill -f "python -m bowmapper"\n')
+            else:
+                print(f"    Get-NetTCPConnection -LocalPort {a.port} -State Listen | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force }}\n")
             if not a.no_browser:
                 webbrowser.open(url)
         except Exception:
-            print(f"\n  Port {a.port} is used by another program. Start with a different port, e.g.:")
-            print(f"    START_BowMapper.bat --port {a.port + 1}\n")
+            print(f"\n  Port {a.port} is used by another program.")
+            if posix:
+                print(f"  See what holds it:   ss -ltnp 'sport = :{a.port}'")
+                print(f"  Or use another port: bash start_pi.sh --port {a.port + 1}\n")
+            else:
+                print(f"  Start with a different port, e.g.:  START_BowMapper.bat --port {a.port + 1}\n")
         raise SystemExit(1)
     finally:
         probe.close()

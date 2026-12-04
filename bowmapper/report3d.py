@@ -278,7 +278,8 @@ def build(sess: Session) -> tuple[str, dict]:
     info = {"title": meta.get("name") or sess.id, "sample": meta.get("sample_id") or "", "created": meta.get("created") or "",
             "session": sess.id, "kind": meta.get("kind") or "", "app": __version__,
             "analysis_version": res.get("analysis_version"), "generated": time.strftime("%Y-%m-%d %H:%M"),
-            "baseline": res.get("baseline_id")}
+            "baseline": res.get("baseline_id"),
+            "original": meta["original_name"] if meta.get("original_name") not in (None, meta.get("name")) else ""}
     data = {"info": info, "regions": regions}
     return render(data), {"regions": [r["name"] for r in regions]}
 
@@ -348,7 +349,7 @@ const f = (v, d = 1) => (v == null ? '--' : (+v).toFixed(d)), sg = (v, d = 1) =>
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const I = DATA.info;
 $('#date').textContent = [I.sample, I.created].filter(Boolean).join(' · ');
-$('#foot').textContent = `Session ${I.session} · BowMapper ${I.app} · analysis v${I.analysis_version} · report ${I.generated}. Numbers are the app's own analysis of this session.`;
+$('#foot').textContent = `${I.original ? `Renamed from “${I.original}” · ` : ''}Session ${I.session} · BowMapper ${I.app} · analysis v${I.analysis_version} · report ${I.generated}. Numbers are the app's own analysis of this session.`;
 $('#more').addEventListener('click', () => { const m = $('#info').classList.toggle('min'); $('#more').textContent = m ? 'Details ▾' : 'Hide ▴'; });
 const state = { r: 0, mode: 'clean', zs: 0.35, rot: true, pts: false, srf: true, pln: false, bow: false, pv: false, cnt: true, ang: 0.9, view: 'iso' };
 let D = null;

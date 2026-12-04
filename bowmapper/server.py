@@ -518,6 +518,17 @@ def session_get(sid: str):
             "n_points": len(s.points())}
 
 
+@app.post("/api/sessions/{sid}/rename")
+async def session_rename(sid: str, request: Request):
+    b = await request.json()
+    try:
+        m = Session.open(sid).rename(b.get("name", ""))
+    except ValueError as e:
+        raise Refused(str(e)) from None
+    S.bus.publish("sessions_changed", {"id": sid})
+    return ok(meta=m)
+
+
 @app.get("/api/sessions/{sid}/points")
 def session_points(sid: str):
     return {"points": Session.open(sid).points()}
@@ -541,7 +552,7 @@ def session_file(sid: str, fname: str):
     p = s.path / Path(fname).name
     if not p.exists():
         raise FileNotFoundError(fname)
-    return FileResponse(p, filename=f"{sid}_{p.name}")
+    return FileResponse(p, filename=f"{s.download_stem()}_{p.name}")
 
 
 @app.get("/api/sessions/{sid}/report3d")
@@ -551,7 +562,7 @@ async def session_report3d(sid: str):
     text, _ = await asyncio.to_thread(report3d.build, s)
     (s.path / "report_3d.html").write_text(text, encoding="utf-8")
     return Response(text, media_type="text/html; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="{sid}_3D.html"', "Cache-Control": "no-store"})
+                    headers={"Content-Disposition": f'attachment; filename="{s.download_stem()}_3D.html"', "Cache-Control": "no-store"})
 
 
 @app.get("/api/compare")
