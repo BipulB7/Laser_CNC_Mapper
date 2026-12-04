@@ -1,5 +1,6 @@
 """Core behaviour against the simulated controller. Run:  .venv\\Scripts\\python -m pytest -q"""
 
+import json
 import math
 import time
 
@@ -200,6 +201,9 @@ def test_scan_end_to_end(rig):
         assert o["bow_um"] == pytest.approx(expected, abs=2.5)
         assert o["shape"].startswith("dome")
         assert res["corrections"]["drift"]["applied"]
+        from bowmapper import report3d
+        html, _ = report3d.build(Session.open(j.result["session"]))   # raises if its layers disagree with the analysis
+        assert json.dumps(f"{o['bow_um']:+.1f} µm") in html             # the Bow chip, as embedded in the page's JSON
     finally:
         las.stop()
 

@@ -353,8 +353,10 @@ def _typical_pitch(x, y) -> float:
 _RAW_KEYS = ("bow_um", "warpage_pv_um", "rms_um", "radius_x_m", "radius_y_m", "twist_um", "quad_fit_rms_um")
 
 
-def analyze(points: list[dict], drift: list[dict] | None = None, baseline: list[dict] | None = None,
-            drift_correct: bool = True, clean: bool = True) -> dict:
+def prepare(points: list[dict], drift: list[dict] | None = None, baseline: list[dict] | None = None,
+            drift_correct: bool = True, clean: bool = True) -> tuple[list[dict], list[dict], dict]:
+    """The corrected points every metric is computed from: (before cleaning, after cleaning, corrections info).
+    analyze() and the 3-D report (report3d.py) both start here, so they always work on identical data."""
     pts = [dict(p) for p in points]
     info: dict = {}
     if drift_correct and drift:
@@ -370,7 +372,13 @@ def analyze(points: list[dict], drift: list[dict] | None = None, baseline: list[
         pts, info["cleaning"] = clean_points(pts)
     else:
         info["cleaning"] = {"applied": False}
-    changed = bool(clean and (info["cleaning"]["n_replaced"] or info["cleaning"]["n_gap_half"]))
+    return raw_pts, pts, info
+
+
+def analyze(points: list[dict], drift: list[dict] | None = None, baseline: list[dict] | None = None,
+            drift_correct: bool = True, clean: bool = True) -> dict:
+    raw_pts, pts, info = prepare(points, drift, baseline, drift_correct, clean)
+    changed =bool(clean and (info["cleaning"]["n_replaced"] or info["cleaning"]["n_gap_half"]))
     names = []
     for p in pts:
         r = p.get("region") or "Region"

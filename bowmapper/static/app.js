@@ -1205,6 +1205,7 @@ function showSession(j) {
     <div class="row"><button class="btn primary" id="sd-plot">Show plot</button><button class="btn" id="sd-map">Show on bed map</button><span class="grow"></span>
       <a class="btn sm ghost" href="/api/sessions/${encodeURIComponent(m.id)}/file/points.csv">points.csv</a>
       <a class="btn sm ghost" href="/api/sessions/${encodeURIComponent(m.id)}/file/results.json">results.json</a>
+      <a class="btn sm ghost" href="/api/sessions/${encodeURIComponent(m.id)}/report3d" title="Self-contained interactive 3-D map with the same numbers as here; opens offline in any browser">3D report</a>
       <button class="btn sm ghost" id="sd-folder">Folder</button></div>
     <div class="row"><select id="sd-cmp" class="grow"><option value="">Compare with…</option>${cmpOpts}</select><button class="btn sm" id="sd-cmpgo">Compare</button></div>
     <div id="sd-cmpres" class="small"></div>

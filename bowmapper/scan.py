@@ -285,9 +285,10 @@ def _drift(machine, laser, job, sess, r, dp, k, after_i, t0, feed) -> int:
     return k + 1
 
 
-def analyze_session(sess: Session, baseline_id: str | None = "meta", drift_correct: bool | None = None,
-                    clean: bool | None = None) -> dict:
-    """Analyse a session and save results.json. None = use the session's saved choice (default on)."""
+def session_inputs(sess: Session, baseline_id: str | None = "meta", drift_correct: bool | None = None,
+                   clean: bool | None = None) -> tuple[str | None, list[dict] | None, bool, bool]:
+    """(baseline id, baseline points, drift_correct, clean) for a session. None = the session's saved
+    choice (default on). Shared by analyze_session and the 3-D report so both resolve them identically."""
     meta = sess.meta()
     if baseline_id == "meta":
         baseline_id = meta.get("baseline")
@@ -301,6 +302,13 @@ def analyze_session(sess: Session, baseline_id: str | None = "meta", drift_corre
             base_pts = Session.open(baseline_id).points()
         except FileNotFoundError:
             base_pts = None
+    return baseline_id, base_pts, drift_correct, clean
+
+
+def analyze_session(sess: Session, baseline_id: str | None = "meta", drift_correct: bool | None = None,
+                    clean: bool | None = None) -> dict:
+    """Analyse a session and save results.json. None = use the session's saved choice (default on)."""
+    baseline_id, base_pts, drift_correct, clean = session_inputs(sess, baseline_id, drift_correct, clean)
     res = analysis.analyze(sess.points(), sess.drift(), base_pts, drift_correct=drift_correct, clean=clean)
     res["baseline_id"] = baseline_id if base_pts else None
     res["session"] = sess.id

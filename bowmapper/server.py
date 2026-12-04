@@ -11,10 +11,10 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, locate, programs, scan
+from . import __version__, locate, programs, report3d, scan
 from .config import DIRS, ROOT, Config
 from .events import EventBus
 from .laser import MedaqLaser, NoLaser, SerialLaser, SimLaser
@@ -542,6 +542,16 @@ def session_file(sid: str, fname: str):
     if not p.exists():
         raise FileNotFoundError(fname)
     return FileResponse(p, filename=f"{sid}_{p.name}")
+
+
+@app.get("/api/sessions/{sid}/report3d")
+async def session_report3d(sid: str):
+    """Self-contained 3-D HTML of this session (same analysis as results.json); also kept in the session folder."""
+    s = Session.open(sid)
+    text, _ = await asyncio.to_thread(report3d.build, s)
+    (s.path / "report_3d.html").write_text(text, encoding="utf-8")
+    return Response(text, media_type="text/html; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{sid}_3D.html"', "Cache-Control": "no-store"})
 
 
 @app.get("/api/compare")
