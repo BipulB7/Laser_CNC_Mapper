@@ -54,3 +54,17 @@ def test_rename_refuses_empty_long_and_running(scans):
         with pytest.raises(ValueError):
             s.rename(bad)
     assert s.meta()["name"] == "x" and "original_name" not in s.meta()
+
+
+def test_startup_marks_cut_off_runs_interrupted_so_they_can_be_renamed(scans):
+    from bowmapper.sessions import mark_interrupted
+    stale = Session.create("sample", "killed mid-scan", {}, {})          # status stays "running", as after pkill
+    stale.add_point({"i": 0, "region": "Die", "ix": 0, "iy": 0, "height_mm": -120.0})
+    ok = Session.create("sample", "finished", {}, {})
+    ok.update_meta(status="done")
+    assert mark_interrupted() == [stale.id]
+    m = Session.open(stale.id).meta()
+    assert m["status"] == "interrupted" and m["n_done"] == 1 and m["error"]
+    assert Session.open(ok.id).meta()["status"] == "done"
+    assert Session.open(stale.id).rename("Coupon A (partial)")["name"] == "Coupon A (partial)"
+    assert mark_interrupted() == []                                       # idempotent

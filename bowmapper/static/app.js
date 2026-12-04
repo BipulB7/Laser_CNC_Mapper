@@ -43,6 +43,8 @@ function wsSend(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); 
 
 function onMsg(m) {
   if (m.t === 'hello') {
+    const pageVer = document.querySelector('meta[name="app-version"]')?.content;
+    if (m.version && pageVer && m.version !== pageVer) toast('warn', `Bow Mapper was updated to ${m.version} (this page is ${pageVer}). Reload the page to use it.`);
     S.cfg = m.config;
     $('#log').innerHTML = '';
     for (const e of m.history || []) logEvent(e, false);

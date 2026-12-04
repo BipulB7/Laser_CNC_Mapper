@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, locate, programs, report3d, scan
@@ -19,7 +19,7 @@ from .config import DIRS, ROOT, Config
 from .events import EventBus
 from .laser import MedaqLaser, NoLaser, SerialLaser, SimLaser
 from .machine import Machine, Refused
-from .sessions import Session, delete_session, list_sessions, slug
+from .sessions import Session, delete_session, list_sessions, mark_interrupted, slug
 
 STATIC = Path(__file__).resolve().parent / "static"
 
@@ -32,6 +32,7 @@ class AppState:
         self.laser = NoLaser(self.cfg, self.bus)
         self.machine.laser = None
         _install_factory_baseline()
+        mark_interrupted()      # nothing is running yet: scans still marked running were cut off
         threading.Thread(target=self._reanalyze_saved, name="reanalyze", daemon=True).start()
 
     def _reanalyze_saved(self):
@@ -105,7 +106,10 @@ def ok(**kw):
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
+    # the build number goes into the page and into the script/style URLs (?v=...), so an update is
+    # always picked up on reload instead of the browser reusing a cached app.js
+    page = (STATIC / "index.html").read_text(encoding="utf-8").replace("__APP_VERSION__", __version__)
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- status/config

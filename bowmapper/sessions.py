@@ -178,6 +178,28 @@ def list_sessions() -> list[dict]:
     return out
 
 
+def mark_interrupted() -> list[str]:
+    """Call once at start-up, before any job can start. A session still marked "running" was cut off
+    (app stopped or killed mid-scan); left as is, it could never be renamed, analysed or exported."""
+    done = []
+    if not DIRS["scans"].exists():
+        return done
+    for p in DIRS["scans"].iterdir():
+        mp = p / "meta.json"
+        if not p.is_dir() or p.name.startswith("_") or not mp.exists():
+            continue
+        try:
+            s = Session(p)
+            m = s.meta()
+            if m.get("status") == "running":
+                s.update_meta(status="interrupted", error=m.get("error") or "The app was stopped during this run.",
+                              n_done=m.get("n_done") or len(s.points()))
+                done.append(s.id)
+        except Exception:
+            continue
+    return done
+
+
 def delete_session(sid: str) -> None:
     src = DIRS["scans"] / Path(sid).name
     if not src.exists():

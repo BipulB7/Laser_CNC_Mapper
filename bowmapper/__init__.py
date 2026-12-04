@@ -4,4 +4,6 @@ Machine control, step-and-settle grid scanning and die-bow analysis,
 served as a local web UI.
 """
 
-__version__ = "0.1.0"
+# Bump by +1 on every push so it's obvious at a glance which build is live (shown next to the app name).
+# It also versions the page's script/style URLs, so browsers can't keep running an old app.js after an update.
+__version__ = "v.7"

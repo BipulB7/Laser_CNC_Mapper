@@ -102,6 +102,7 @@ label.chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer
   background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0;
 }
 #brand { font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
+#brand .ver { display: inline-block; vertical-align: 2px; margin-left: 4px; padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); color: var(--muted); font-size: 10px; font-weight: 500; letter-spacing: 0; }
 #brand small { display: block; font-weight: 400; color: var(--muted); font-size: 10.5px; letter-spacing: .02em; }
 #conn { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 #conn select { max-width: 230px; }
