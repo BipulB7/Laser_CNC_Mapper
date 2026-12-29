@@ -309,10 +309,43 @@ $('#b-kbd').addEventListener('click', () => {
   if (!Jog.keys) Jog.releaseAll();
 });
 
+/* ================================================================ help guide */
+const Help = (() => {
+  const box = () => $('#help');
+  const SECTION = { laser: 'h-laser', scan: 'h-scan', programs: 'h-programs', results: 'h-results', machine: 'h-machine', console: 'h-machine' };
+  function show(id) {
+    const el = id && document.getElementById(id);
+    if (el) el.scrollIntoView({ block: 'start' });
+    $$('#help-toc a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#${id}`));
+  }
+  return {
+    isOpen: () => !box().classList.contains('hidden'),
+    forTab: (tab) => SECTION[tab] || 'h-start',
+    open(id = 'h-start') {
+      Jog.releaseAll();                         // a held key must not keep jogging behind the guide
+      box().classList.remove('hidden');
+      show(id);
+      $('#help-close').focus();
+    },
+    close() { box().classList.add('hidden'); },
+    show,
+  };
+})();
+$('#b-help').addEventListener('click', () => Help.open());
+$('#help-close').addEventListener('click', () => Help.close());
+$('#help').addEventListener('click', (e) => { if (e.target.id === 'help') Help.close(); });   // click outside the box
+$('#help-box').addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#h-"]'); if (!a) return;
+  e.preventDefault(); Help.show(a.getAttribute('href').slice(1));
+});
+
 const KEYDIR = { ArrowRight: [1, 0, 0], ArrowLeft: [-1, 0, 0], ArrowUp: [0, 1, 0], ArrowDown: [0, -1, 0], PageUp: [0, 0, 1], PageDown: [0, 0, -1] };
 function typing(e) { const t = e.target; return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable); }
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { e.preventDefault(); Jog.releaseAll(); post('/api/stop').catch(() => { }); return; }
+  // The guide is open: keys scroll it and never jog the machine (Esc above still stops everything).
+  if (Help.isOpen()) return;
+  if (e.key === '?' && !typing(e)) { e.preventDefault(); Help.open(); return; }
   if (typing(e) || !Jog.keys) return;
   if (KEYDIR[e.key]) {
     e.preventDefault();
@@ -1443,6 +1476,7 @@ $('#lg-clear').addEventListener('click', () => { $('#log').innerHTML = ''; });
 /* ================================================================ tabs + init */
 $('#tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'tab-help') { const cur = $('#tabs button.on'); Help.open(Help.forTab(cur && cur.dataset.tab)); return; }
   $$('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
   $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${b.dataset.tab}`));
   const t = b.dataset.tab;

@@ -27,6 +27,7 @@
   <span class="pill no" id="p-homed">NOT HOMED</span>
   <div id="toplaser" title="Laser: distance from the sensor face"><span class="muted">Laser</span> <b id="t-laser">--</b><span class="muted">mm</span></div>
   <div class="spacer"></div>
+  <button class="btn ghost" id="b-help" title="How to use Bow Mapper (?)">? Help</button>
   <button class="btn" id="b-hold" title="Feed hold (pause motion)">Hold</button>
   <button class="btn" id="b-resume" title="Resume after hold">Resume</button>
   <button id="stopbtn" title="Stop everything (Esc)">STOP<small>Esc</small></button>
@@ -187,6 +188,7 @@
       <button data-tab="results">Results</button>
       <button data-tab="machine">Machine</button>
       <button data-tab="console">Console</button>
+      <button class="tabhelp" id="tab-help" title="Guide for this tab">?</button>
     </nav>
 
     <!-- LASER -->
@@ -439,6 +441,201 @@
   <span id="sb-ws">●</span>
 </footer>
 <div id="toasts"></div>
+
+<!-- ======================= HELP: the user guide (opened by ? Help, the ? key, or the ? on the tab bar) -->
+<div id="help" class="hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
+  <div id="help-box">
+    <div id="help-head">
+      <b id="help-title">Bow Mapper guide</b><span class="ver">__APP_VERSION__</span>
+      <span class="muted small">Arrow keys scroll here and do not move the machine. <b class="warn-t">Esc is still STOP.</b></span>
+      <span class="grow"></span>
+      <button class="btn sm" id="help-close" title="Close the guide">✕ Close</button>
+    </div>
+    <div id="help-body">
+      <nav id="help-toc">
+        <a href="#h-start">1 · First scan, step by step</a>
+        <a href="#h-screen">2 · The screen</a>
+        <a href="#h-move">3 · Moving the machine</a>
+        <a href="#h-laser">4 · Laser tab</a>
+        <a href="#h-scan">5 · Scan tab</a>
+        <a href="#h-programs">6 · Programs tab</a>
+        <a href="#h-results">7 · Results tab</a>
+        <a href="#h-machine">8 · Machine &amp; Console tabs</a>
+        <a href="#h-safety">9 · Stopping &amp; safety</a>
+        <a href="#h-trouble">10 · If something goes wrong</a>
+      </nav>
+      <article id="help-text">
+
+<section id="h-start">
+<h2>1 · First scan, step by step</h2>
+<ol class="steps-list">
+  <li><b>Open the app.</b> On the lab Pi it is already running: open <span class="mono">http://&lt;pi-ip&gt;:8765</span>.
+    On a PC run <span class="mono">START_BowMapper.bat</span> and open <span class="mono">http://localhost:8765</span>.
+    To practise with no hardware, pick <b>Simulator</b> in the top bar (or run <span class="mono">START_Simulator.bat</span>).</li>
+  <li><b>Connect the CNC.</b> Top bar → <b>USB serial</b> → the port marked “(CNC?)” → <b>Connect</b>. Close UGS / LaserGRBL first.</li>
+  <li><b>Home.</b> Left panel → <i>Setup &amp; protection</i> → <b>⌂ Home</b>. Z rises first, then X and Y.
+    The pill changes from <span class="pill no">NOT HOMED</span> to homed. Go-to, programs and scans are refused until it is homed.</li>
+  <li><b>Connect the laser.</b> <i>Laser</i> tab → <b>ILD1320</b> → port <span class="mono">auto</span> → <b>Connect</b>.
+    Let it warm up <b>20 minutes</b> before measuring anything that matters.</li>
+  <li><b>Put the part on the fixture</b> and jog the red laser spot over it (left panel <i>Jog</i>; use <b>Fine</b> near the part).</li>
+  <li><b>Set the height.</b> <i>Laser</i> tab → <b>Auto standoff</b>. Z moves until the reading is mid-range (37.5 mm from the sensor face).
+    Optional: <b>Z floor = here</b> so nothing can move the laser lower.</li>
+  <li><b>Set work zero</b> roughly at the die centre: <i>Position</i> → <b>Zero XY here</b>.</li>
+  <li><b>Find the die.</b> <i>Scan</i> tab → <i>Die outline</i> → <b>Auto find</b>. Work zero moves to the die centre and the
+    rotation is stored. Check it with <b>▢ Trace outline</b> (the spot stops at each corner; press <b>Resume</b> to go on).</li>
+  <li><b>Scan.</b> <i>Height map of the die</i> → type the <b>Sample ID / SN</b> → <b>★ Standard data collection</b> →
+    <b>Preview on map</b> → <b>▶ Start scan</b>. A full die is about 50 minutes. Pause / Resume / Stop are in the top bar.
+    (Or load a saved recipe instead, see <a href="#h-scan">Scan tab</a>.)</li>
+  <li><b>Read the result.</b> <i>Results</i> tab → click the session → bow, warpage, tilt. <b>Show plot</b> for 2D / 3D,
+    <b>3D report</b> or <b>points.csv</b> to take the data away.</li>
+</ol>
+</section>
+
+<section id="h-screen">
+<h2>2 · The screen</h2>
+<table class="htable">
+  <tr><td><b>Top bar</b></td><td>Connection, machine state, <i>homed</i> pill, live laser distance, <b>? Help</b>, <b>Hold</b> / <b>Resume</b>, <b>STOP</b>, <b>E-STOP</b>.</td></tr>
+  <tr><td><b>Left</b></td><td>Position (work / machine), Jog pad, Go to, Setup &amp; protection, Saved positions, Feed override.</td></tr>
+  <tr><td><b>Centre</b></td><td><b>Bed map</b>: the bed, head, scan plan, measured points, die outline. Click it to pick a target.
+    <b>Results plot</b>: the selected scan. <i>Show</i> boxes turn layers on and off; <b>Fit bed</b> / <b>Fit job</b> / <b>Follow head</b> zoom.</td></tr>
+  <tr><td><b>Right tabs</b></td><td>Laser · Scan · Programs · Results · Machine · Console. The <b>?</b> at the end opens this guide at the tab you are on.</td></tr>
+  <tr><td><b>Bottom bar</b></td><td>Feed, overrides, limit pins, work offset (WCO), last message, live link dot.</td></tr>
+</table>
+</section>
+
+<section id="h-move">
+<h2>3 · Moving the machine</h2>
+<ul>
+  <li><b>Jog pad:</b> click = one step; <b>hold</b> a button to keep moving, release to stop. Step size buttons above the pad.</li>
+  <li><b>Keys</b> (when <b>⌨ Keys on</b>): <span class="kbd">←</span><span class="kbd">→</span><span class="kbd">↑</span><span class="kbd">↓</span> X / Y,
+    <span class="kbd">PgUp</span><span class="kbd">PgDn</span> Z, hold <span class="kbd">Shift</span> to move while held,
+    <span class="kbd">1</span>–<span class="kbd">5</span> step size, <span class="kbd">0</span> hold mode.</li>
+  <li><b>Speed:</b> Fine / Normal / Fast. A held jog <b>coasts</b> a few mm after release (low acceleration), so use <b>Fine</b> near the part.
+    Single steps always stop exactly.</li>
+  <li><b>Go to:</b> type X / Y / Z (blank = keep that axis) in work or machine coordinates → <b>Go</b>. <b>Safe-Z travel</b> lifts first, moves, then comes down.
+    Or click the bed map → <b>Go here</b>.</li>
+  <li><b>Zero:</b> <b>Zero</b> per axis or <b>Zero XY here</b> sets work zero at the head. <b>Go to work X0 Y0</b> returns there.</li>
+  <li><b>Saved positions:</b> type a name → <b>Save here</b>; click one later to go back.</li>
+  <li><b>Feed override:</b> slow down or speed up a move that is already running.</li>
+</ul>
+</section>
+
+<section id="h-laser">
+<h2>4 · Laser tab</h2>
+<ul>
+  <li><b>Connect:</b> <b>ILD1320</b> (real sensor) or <b>Simulated</b>, port <span class="mono">auto</span> or e.g. <span class="mono">COM5</span>.</li>
+  <li><b>Reading:</b> distance from the sensor face, 25 (near) – 37.5 (mid) – 50 (far) mm. Keep the part near mid. The graph shows the last 10 s.</li>
+  <li><b>Auto standoff:</b> moves Z until the reading is mid-range.</li>
+  <li><b>Measure here:</b> averages <i>Samples</i> readings at the current spot and adds a row to the table.
+    The difference between two rows is a height difference. <b>Copy as CSV</b> to paste into Excel.</li>
+  <li><b>Height</b> everywhere = machine Z − laser distance: a bigger number is higher (closer to the laser).</li>
+</ul>
+</section>
+
+<section id="h-scan">
+<h2>5 · Scan tab</h2>
+<h3>Find the die (Die outline)</h3>
+<p>Zero XY roughly on the die centre and set the standoff on the die first. Then pick one:</p>
+<ol>
+  <li><b>Corners by eye</b> (about ±0.1–0.2 mm): jog the spot onto each corner, press <b>= here</b> (any order) → <b>Use these 4 corners</b>.</li>
+  <li><b>Refine with laser</b> (about ±0.02–0.05 mm): measures each edge precisely, starting from the corners you entered.</li>
+  <li><b>Auto find</b>: walks out from work zero to all four edges, then refines. Needs work zero on the die.</li>
+</ol>
+<p>All three move work zero to the die centre and store its rotation. <i>Expected X / Y</i> is only a check (warns if off by &gt;1 mm).
+  <b>Trace outline</b> drives the spot round the corners so you can see it is right. <b>Scan region = outline − inset</b> fills a scan region inside it.</p>
+<h3>Standard data collection</h3>
+<p>The one-click full-die map: 1 mm grid, 0.5 mm inside the outline, 200 samples, 400 ms settle, drift check every 100 points.
+  It checks first (outline found, homed, laser mid-range). Then <b>Preview on map</b> → <b>▶ Start scan</b>.</p>
+<h3>Your own scan (Recipe)</h3>
+<ol>
+  <li><b>Name</b> and <b>Sample ID</b>. Type <b>Sample</b>, or <b>Reference flat (baseline)</b> when scanning the flat reference.</li>
+  <li><b>+ Add region</b> → jog to one corner → <b>A = here</b> → opposite corner → <b>B = here</b>. Several regions are allowed.</li>
+  <li>Set <b>Pitch X / Y</b>. The estimate shows the point count and time. <b>Preview on map</b> → <b>▶ Start scan</b>.</li>
+</ol>
+<table class="htable">
+  <tr><td>Pattern</td><td>Serpentine (fast) or Raster (same direction every row, no row striping)</td></tr>
+  <tr><td>Samples / Settle</td><td>Readings averaged per point / wait after each move. More = quieter, slower.</td></tr>
+  <tr><td>Drift check every</td><td>Goes back to the first point every N points; the drift is removed in the analysis.</td></tr>
+  <tr><td>Retries / Max σ</td><td>A point noisier than Max σ is re-measured up to <i>Retries</i> times.</td></tr>
+  <tr><td>Rotation °</td><td>Turns the grid with the part (filled in from the die outline).</td></tr>
+  <tr><td>Subtract baseline</td><td>Removes the machine's own shape using a reference-flat scan.</td></tr>
+</table>
+<p><b>Saved recipes:</b> pick → <b>Load</b>; <b>Save</b> keeps the current one. <b>Import JSON</b> / <b>Export JSON</b> move recipe files
+  (import recipes here, not on the Programs tab). <b>↺ Reset</b> clears the ticked items only; saved scans and work zero are kept.</p>
+<p class="note">The scan runs at the <b>current Z</b>. Set the standoff before you start.</p>
+</section>
+
+<section id="h-programs">
+<h2>6 · Programs tab</h2>
+<ul>
+  <li><b>Import:</b> drop a file or click. G-code (<span class="mono">.nc .gcode .ngc .tap .txt</span>), a JSON step program, or a CSV point list.</li>
+  <li>Every program is <b>checked before it runs</b>: travel limits, Z floor, spindle commands, missing feeds.</li>
+  <li><b>Dry run</b> (G-code) parses every line with no motion.</li>
+  <li><b>CSV point list:</b> header <span class="mono">x,y,z,label,samples</span> (z, label, samples optional); each row = move + measure.</li>
+  <li><b>JSON program:</b> steps like move, measure, pause (waits for Resume), repeat, scan. The full format is at the bottom of the tab.</li>
+</ul>
+</section>
+
+<section id="h-results">
+<h2>7 · Results tab</h2>
+<ol>
+  <li>Click a session in the list (newest first).</li>
+  <li>Read the numbers: <b>Bow</b> (+ = dome, centre high), <b>PV</b> (peak-to-valley after removing tilt), RMS, tilt, curvature radii.</li>
+  <li><b>Show plot</b> → centre view: <i>2D</i> / <i>3D</i> / <i>Drift</i>, <i>Plane removed</i> or <i>Raw height</i>. <b>Show on bed map</b> overlays it.</li>
+  <li>Take it away: <b>points.csv</b> (every point), <b>results.json</b>, <b>3D report</b> (one HTML file that opens offline).</li>
+</ol>
+<ul>
+  <li><b>Re-analyse</b> with a different baseline, or with <i>Drift</i> / <i>Clean</i> (dust-spike removal) on or off.</li>
+  <li><b>Compare with…</b> gives B − A at matching points (e.g. before / after clamping).</li>
+  <li><b>Rename</b> a session; <b>Delete</b> moves it to <span class="mono">scans/_deleted</span>.</li>
+  <li>Files live in <span class="mono">scans/&lt;date-time&gt;_&lt;name&gt;/</span>: points.csv, drift.csv, meta.json, recipe.json, results.json.</li>
+</ul>
+</section>
+
+<section id="h-machine">
+<h2>8 · Machine &amp; Console tabs</h2>
+<ul>
+  <li><b>Machine:</b> app settings (speeds, margins, safe Z, laser, scan defaults, <b>Mirror X / Y</b> if the screen moves the wrong way).
+    The GRBL <span class="mono">$$</span> table shows each setting with the factory value; changed ones are highlighted.
+    <b>Back up</b> before changing anything; <b>Restore</b> puts a backup back. <span class="mono">$1=255</span> (motors stay on) is recommended for scanning.</li>
+  <li><b>Console:</b> everything sent to and received from the controller. Type G-code or a <span class="mono">$</span> command → <b>Send</b>.
+    Quick buttons: <span class="mono">$$</span> settings, <span class="mono">$#</span> offsets, <span class="mono">$G</span> modes, <span class="mono">$I</span> info, <span class="mono">?</span> status.</li>
+</ul>
+</section>
+
+<section id="h-safety">
+<h2>9 · Stopping &amp; safety</h2>
+<table class="htable">
+  <tr><td><b>Hold</b> / <b>Resume</b></td><td>Pause motion and carry on. A scan or program waits.</td></tr>
+  <tr><td><b>STOP</b> (<span class="kbd">Esc</span>)</td><td>Stops everything and keeps the position. Works on any screen, including this guide.</td></tr>
+  <tr><td><b>E-STOP</b></td><td>Immediate reset. If it was moving, <b>Home again</b> before the next job.</td></tr>
+</table>
+<ul>
+  <li>Not homed → go-to, programs and scans are refused; a held jog stops after 25 mm.</li>
+  <li>Targets outside travel or below the <b>Z floor</b> are refused before anything moves.</li>
+  <li><b>Laser guard:</b> a downward move stops when the surface gets close to the near end of the laser range.</li>
+  <li>Spindle-on commands (M3 / M4) are blocked: the laser hangs on the spindle.</li>
+  <li>Closing the browser or switching away during a held jog stops it within about half a second.</li>
+</ul>
+</section>
+
+<section id="h-trouble">
+<h2>10 · If something goes wrong</h2>
+<table class="htable">
+  <tr><td>Laser won't connect</td><td>Close sensorTOOL (only one program can own the port). Still failing: open sensorTOOL, connect, disconnect, close it, then Connect here. Check the 24 V supply.</td></tr>
+  <tr><td>Banner says LOCKED / ALARM</td><td><b>⌂ Home</b>. If it only needs clearing, <b>Unlock</b>. After an E-STOP during a move, always Home.</td></tr>
+  <tr><td>“Scan outside the allowed travel”</td><td>The region or work zero is off. Check the scan plan on the bed map; re-zero and Preview again.</td></tr>
+  <tr><td>Noisy points / many retries</td><td>Let the laser warm up, raise Settle and Samples, keep the reading near mid-range, clean the surface.</td></tr>
+  <tr><td>Auto find fails</td><td>Work zero must be on the die and the standoff set on the die. Otherwise enter corners by eye, then Refine.</td></tr>
+  <tr><td>Jog goes the wrong way on screen</td><td>Machine tab → <b>Mirror X</b> / <b>Mirror Y</b>.</td></tr>
+  <tr><td>Reading shows -- or out of range</td><td>The part is too near or far: jog Z, then <b>Auto standoff</b>.</td></tr>
+</table>
+</section>
+
+      </article>
+    </div>
+  </div>
+</div>
 
 <script src="/static/vendor/plotly.min.js?v=__APP_VERSION__"></script>
 <script src="/static/app.js?v=__APP_VERSION__"></script>
