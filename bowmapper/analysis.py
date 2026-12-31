@@ -6,6 +6,12 @@ Conventions
   bow     = (fitted quadratic at the centre) - (mean of it at the four
             corners), after removing the best-fit plane. Positive = dome
             (centre high, convex toward the laser), negative = dish.
+            Round regions (disks, wafers): the centre minus the mean of the
+            fit round the edge circle of the scanned area, so a disk's bow is
+            centre vs edge (corners would sit outside the part).
+  radial  = round regions only: ring-averaged height vs distance from the
+            centre, relative to the outermost ring (so its centre value is
+            close to the bow), with the bow fit's own ring average alongside.
   warpage = peak-to-valley of the residual after removing the best-fit plane.
   radius  = principal-axis radius of the fitted quadratic, signed like bow:
             positive = dome, negative = dish.
@@ -56,8 +62,25 @@ def plane_fit(x, y, h):
     return coef  # a, b, c : h = a x + b y + c
 
 
-def surface_metrics(x, y, h) -> dict:
-    """Metrics for one surface (heights in mm, coordinates in mm)."""
+def round_regions(regions: list | None) -> dict:
+    """{region name: (cx, cy, r)} for the round regions of a recipe (part frame, mm)."""
+    out = {}
+    for i, g in enumerate(regions or []):
+        if not isinstance(g, dict) or str(g.get("shape") or "").lower() not in ("circle", "round"):
+            continue
+        try:
+            d = float(g["diameter"]) if g.get("diameter") not in (None, "") else 2 * float(g["r"])
+            out[g.get("name") or f"Region {i + 1}"] = (float(g.get("cx") or 0.0), float(g.get("cy") or 0.0), d / 2)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def surface_metrics(x, y, h, circle: tuple | None = None) -> dict:
+    """Metrics for one surface (heights in mm, coordinates in mm).
+
+    circle = (cx, cy, r) for a round region: the fit is centred on the circle and the bow
+    and twist are taken round its edge instead of at the corners of the bounding box."""
     n = len(h)
     if n < 3:
         return {"n_valid": int(n), "ok": False, "reason": "fewer than 3 valid points"}
@@ -81,13 +104,24 @@ def surface_metrics(x, y, h) -> dict:
     span_x = x.max() - x.min()
     span_y = y.max() - y.min()
     if n >= 6 and span_x > 0 and span_y > 0:
-        xc, yc = out["center_mm"]
+        if circle:
+            xc, yc, R = (float(v) for v in circle)
+            out["center_mm"] = [xc, yc]
+        else:
+            xc, yc = out["center_mm"]
         u, v = x - xc, y - yc
         A = np.c_[np.ones_like(u), u, v, u * u, u * v, v * v]
         q, *_ = np.linalg.lstsq(A, h, rcond=None)
         cxx, cxy, cyy = q[3], q[4], q[5]
-        hx, hy = span_x / 2, span_y / 2
-        bow = -(cxx * hx * hx + cyy * hy * hy) * 1000
+        if circle:
+            # mean of the quadratic round the circle of radius R about the centre: (cxx + cyy) R^2 / 2
+            bow = -(cxx + cyy) * R * R / 2 * 1000
+            twist = cxy * R * R / 2 * 1000                  # the uv term at 45 deg on the edge
+            out.update({"bow_def": "edge", "scan_diameter_mm": float(2 * R)})
+        else:
+            hx, hy = span_x / 2, span_y / 2
+            bow = -(cxx * hx * hx + cyy * hy * hy) * 1000
+            twist = cxy * hx * hy * 1000
         out.update({
             "bow_um": float(bow),
             "shape": "dome (centre high)" if bow > 0 else "dish (centre low)",
@@ -95,7 +129,7 @@ def surface_metrics(x, y, h) -> dict:
             "curv_y_per_m": float(-2 * cyy * 1000),
             "radius_x_m": float(-1 / (2 * cxx) / 1000) if abs(cxx) > 1e-12 else None,
             "radius_y_m": float(-1 / (2 * cyy) / 1000) if abs(cyy) > 1e-12 else None,
-            "twist_um": float(cxy * hx * hy * 1000),
+            "twist_um": float(twist),
             "quad_fit_rms_um": float(np.sqrt(np.mean((h - A @ q) ** 2)) * 1000),
         })
     elif n >= 3:
@@ -108,6 +142,41 @@ def surface_metrics(x, y, h) -> dict:
             bow = -p[0] * half * half * 1000
             out.update({"bow_um": float(bow), "shape": "dome (centre high)" if bow > 0 else "dish (centre low)",
                         "radius_m": float(-1 / (2 * p[0]) / 1000) if abs(p[0]) > 1e-12 else None})
+    return out
+
+
+def radial_profile(x, y, h, circle: tuple, bow_um: float | None = None) -> dict | None:
+    """Ring-averaged height (tilt removed) vs distance from the centre of a round region.
+
+    Rings are one grid pitch wide. Values are um relative to the outermost ring, so a dome
+    starts high at the centre and comes down to 0 at the edge; fit_um is the bow fit's own
+    ring average, bow * (1 - (rho / r)^2)."""
+    if len(h) < 6:
+        return None
+    xc, yc, R = (float(v) for v in circle)
+    a, b, c = plane_fit(x, y, h)
+    res = (h - (a * x + b * y + c)) * 1000
+    rho = np.hypot(x - xc, y - yc)
+    w = _typical_pitch(x, y)
+    if not w > 0:
+        return None
+    Rf = R if R > 0 else float(rho.max())
+    fit = bow_um * (1 - (rho / Rf) ** 2) if bow_um is not None else None
+    k = np.floor(rho / w + 0.5).astype(int)
+    bins = sorted(set(k.tolist()))
+    rows = []
+    for b_ in bins:
+        m = k == b_
+        rows.append((float(rho[m].mean()), float(res[m].mean()), float(res[m].min()), float(res[m].max()), int(m.sum()),
+                     float(fit[m].mean()) if fit is not None else None))
+    if len(rows) < 2:
+        return None
+    edge, fedge = rows[-1][1], rows[-1][5]
+    out = {"r_mm": [round(r[0], 4) for r in rows], "mean_um": [round(r[1] - edge, 3) for r in rows],
+           "min_um": [round(r[2] - edge, 3) for r in rows], "max_um": [round(r[3] - edge, 3) for r in rows],
+           "n": [r[4] for r in rows], "ring_mm": round(w, 4), "radius_mm": round(Rf, 4)}
+    if fit is not None:                       # same rings, same reference, so it overlays the data
+        out["fit_um"] = [round(r[5] - fedge, 3) for r in rows]
     return out
 
 
@@ -375,8 +444,14 @@ def prepare(points: list[dict], drift: list[dict] | None = None, baseline: list[
     return raw_pts, pts, info
 
 
+def _uses_uv(points: list[dict]) -> bool:
+    rows = [p for p in points if _isnum(p.get("height_mm"))]
+    return bool(rows) and all(_isnum(p.get("u")) and _isnum(p.get("v")) for p in rows)
+
+
 def analyze(points: list[dict], drift: list[dict] | None = None, baseline: list[dict] | None = None,
-            drift_correct: bool = True, clean: bool = True) -> dict:
+            drift_correct: bool = True, clean: bool = True, regions: list | None = None) -> dict:
+    """regions: the recipe's regions, so round ones get centre-vs-edge bow and a radial profile."""
     raw_pts, pts, info = prepare(points, drift, baseline, drift_correct, clean)
     changed =bool(clean and (info["cleaning"]["n_replaced"] or info["cleaning"]["n_gap_half"]))
     names = []
@@ -384,22 +459,31 @@ def analyze(points: list[dict], drift: list[dict] | None = None, baseline: list[
         r = p.get("region") or "Region"
         if r not in names:
             names.append(r)
+    # the circle centre is in the part frame (u, v): only use it where the points have u, v
+    circles = round_regions(regions) if _uses_uv(pts) else {}
     one = len(names) == 1          # (u, v) is per region, so only use it overall for a single region
+    oc = circles.get(names[0]) if one and names else None
     x, y, h, rows = _valid(pts, die_axes=one)
-    overall = surface_metrics(x, y, h)
+    overall = surface_metrics(x, y, h, oc)
     overall["n_points"] = len(pts)
     if changed and overall.get("ok"):
-        rm = surface_metrics(*_valid(raw_pts, die_axes=one)[:3])
+        rm = surface_metrics(*_valid(raw_pts, die_axes=one)[:3], oc)
         overall["raw"] = {k: rm.get(k) for k in _RAW_KEYS}
     regions = []
     first_mean = None
     for name in names:
         sub = [p for p in pts if (p.get("region") or "Region") == name]
         rx, ry, rh, _ = _valid(sub, die_axes=True)
-        m = surface_metrics(rx, ry, rh)
+        circ = circles.get(name)
+        m = surface_metrics(rx, ry, rh, circ)
         if changed and m.get("ok") and any(p.get("clean") for p in sub):
-            rm = surface_metrics(*_valid([p for p in raw_pts if (p.get("region") or "Region") == name], die_axes=True)[:3])
+            rm = surface_metrics(*_valid([p for p in raw_pts if (p.get("region") or "Region") == name], die_axes=True)[:3], circ)
             m["raw"] = {k: rm.get(k) for k in _RAW_KEYS}
+        if circ and m.get("ok"):
+            m["region_shape"] = "circle"
+            m["radial"] = radial_profile(rx, ry, rh, circ, m.get("bow_um"))
+            if oc:
+                overall["radial"] = m["radial"]
         m["region"] = name
         m["n_points"] = len(sub)
         if m.get("ok"):

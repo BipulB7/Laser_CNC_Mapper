@@ -154,7 +154,7 @@
       <label class="chk small"><input type="checkbox" data-layer="plan" checked> Scan plan</label>
       <label class="chk small"><input type="checkbox" data-layer="live" checked> Measured</label>
       <label class="chk small"><input type="checkbox" data-layer="positions" checked> Positions</label>
-      <label class="chk small"><input type="checkbox" data-layer="die" checked> Die outline</label>
+      <label class="chk small"><input type="checkbox" data-layer="die" checked> Outline</label>
       <span class="grow"></span>
       <button class="btn sm ghost" id="m-clear">Clear overlays</button>
     </div>
@@ -172,7 +172,7 @@
           <b id="rv-title">No session selected</b>
           <span class="grow"></span>
           <div class="seg" id="rv-quantity"><button data-v="residual_um" class="on">Plane removed (µm)</button><button data-v="height">Raw height (µm)</button></div>
-          <div class="seg" id="rv-kind"><button data-v="2d" class="on">2D</button><button data-v="3d">3D</button><button data-v="drift">Drift</button></div>
+          <div class="seg" id="rv-kind"><button data-v="2d" class="on">2D</button><button data-v="3d">3D</button><button data-v="radial" class="hidden" title="Round scans: height vs distance from the centre">Radial</button><button data-v="drift">Drift</button></div>
         </div>
         <div id="plot"></div>
       </div>
@@ -244,48 +244,71 @@
         <div class="row small">
           <label class="chk"><input type="checkbox" id="fresh-recipe" checked> Recipe &amp; grid</label>
           <label class="chk"><input type="checkbox" id="fresh-map" checked> Map overlays</label>
-          <label class="chk"><input type="checkbox" id="fresh-outline"> Die outline</label>
-          <label class="chk"><input type="checkbox" id="fresh-corners"> Corners</label>
+          <label class="chk"><input type="checkbox" id="fresh-outline"> Part outline</label>
+          <label class="chk"><input type="checkbox" id="fresh-corners"> Corners / points</label>
         </div>
       </section>
       <section class="sec">
-        <div class="sec-h"><h3>Die outline</h3><span class="badge mut" id="loc-badge">NOT ALIGNED</span></div>
-        <div class="hint">Zero XY roughly at the die centre and set the standoff on the die. Then either enter the 4 corners by eye (fast),
-          optionally <b>Refine with laser</b> (precise), or let <b>Auto find</b> do everything.</div>
-        <div class="grid3">
-          <label class="field"><span>Part</span><select id="loc-tpl"><option value="mi350_oam">MI350 OAM (as mounted)</option><option value="">Custom</option></select></label>
-          <label class="field"><span>Expected X mm (check)</span><input type="number" step="any" id="loc-w" value="59.31"></label>
-          <label class="field"><span>Expected Y mm (check)</span><input type="number" step="any" id="loc-h" value="49.93"></label>
+        <div class="sec-h"><h3>Part outline</h3><span class="badge mut" id="loc-badge">NOT ALIGNED</span></div>
+        <div class="row"><span class="muted small">Shape</span>
+          <div class="seg" id="loc-shape"><button data-v="rect" class="on">&#9634; Rectangle (die)</button><button data-v="circle">&#9711; Round (disk, wafer)</button></div></div>
+        <div data-shape="rect" style="display:grid;gap:8px">
+          <div class="hint">Zero XY roughly at the die centre and set the standoff on the die. Then either enter the 4 corners by eye (fast),
+            optionally <b>Refine with laser</b> (precise), or let <b>Auto find</b> do everything.</div>
+          <div class="grid3">
+            <label class="field"><span>Part</span><select id="loc-tpl"><option value="mi350_oam">MI350 OAM (as mounted)</option><option value="">Custom</option></select></label>
+            <label class="field"><span>Expected X mm (check)</span><input type="number" step="any" id="loc-w" value="59.31"></label>
+            <label class="field"><span>Expected Y mm (check)</span><input type="number" step="any" id="loc-h" value="49.93"></label>
+          </div>
+          <div class="sec-h" style="margin-top:2px"><h3>1 &middot; Corners by eye</h3><button class="btn sm ghost" id="loc-swap" title="Board mounted turned 90 degrees">&harr; Swap W/H</button></div>
+          <div class="hint">Jog the red spot onto each corner (0.1 / 0.01 steps near the corner), press <b>= here</b>. Or type work X/Y. Order does not matter.</div>
+          <div id="corners" style="display:grid;gap:4px"></div>
+          <div class="row"><button class="btn sm ghost" id="c-clear">Clear corners</button><span class="grow"></span>
+            <button class="btn primary" id="c-use">Use these 4 corners</button></div>
         </div>
-        <div class="sec-h" style="margin-top:2px"><h3>1 &middot; Corners by eye</h3><button class="btn sm ghost" id="loc-swap" title="Board mounted turned 90 degrees">&harr; Swap W/H</button></div>
-        <div class="hint">Jog the red spot onto each corner (0.1 / 0.01 steps near the corner), press <b>= here</b>. Or type work X/Y. Order does not matter.</div>
-        <div id="corners" style="display:grid;gap:4px"></div>
-        <div class="row"><button class="btn sm ghost" id="c-clear">Clear corners</button><span class="grow"></span>
-          <button class="btn primary" id="c-use">Use these 4 corners</button></div>
+        <div data-shape="circle" class="hidden" style="display:grid;gap:8px">
+          <div class="hint">Zero XY roughly at the centre of the part and set the standoff on it. Then place a few points by eye (fast),
+            optionally <b>Refine with laser</b> (precise), or let <b>Auto find</b> do everything.</div>
+          <div class="grid3">
+            <label class="field" title="Only a check: warns if the found diameter is more than 1 mm off. With a centre and no edge point, it is used as the size."><span>Expected &Oslash; mm (check)</span><input type="number" step="any" id="rd-d" list="rd-sizes" placeholder="e.g. 50.8"></label>
+          </div>
+          <datalist id="rd-sizes"><option value="25.4">1 inch</option><option value="50.8">2 inch</option><option value="76.2">3 inch</option><option value="100">100 mm wafer</option><option value="150">150 mm wafer</option></datalist>
+          <div class="sec-h" style="margin-top:2px"><h3>1 &middot; Points by eye</h3></div>
+          <div class="hint">Either the <b>centre</b> plus one point on the edge (the radius is the distance between them),
+            or <b>3 or more points on the edge</b>, spread all the way round (best-fit circle, no centre needed; 5&ndash;8 points is good).
+            Jog the red spot onto the edge and press <b>+ Edge point = here</b>, or type work X/Y.</div>
+          <div id="rd-points" style="display:grid;gap:4px"></div>
+          <div class="row"><button class="btn sm" id="rd-add" title="Add the laser spot position as a point on the edge">+ Edge point = here</button>
+            <button class="btn sm ghost" id="rd-type" title="Add an empty row to type work X/Y">+ Type a point</button>
+            <button class="btn sm ghost" id="rd-clear">Clear points</button><span class="grow"></span>
+            <button class="btn primary" id="rd-use">Use these points</button></div>
+          <div class="small mono" id="rd-fit"></div>
+        </div>
         <div class="sec-h" style="margin-top:2px"><h3>2 &middot; Laser</h3></div>
         <div class="grid3">
-          <label class="field" title="Height change that counts as leaving the die while walking out. Bigger than the die's own variation, smaller than the drop at the edge."><span>Edge threshold mm</span><input type="number" step="any" id="loc-step" value="0.25"></label>
-          <label class="field" title="Fine pass: the edge is where the surface first falls this far below the flat die = the top of the roll-off"><span>Edge top mm</span><input type="number" step="any" id="loc-fine" value="0.1"></label>
+          <label class="field" title="Height change that counts as leaving the part while walking out. Bigger than the part's own variation, smaller than the drop at the edge."><span>Edge threshold mm</span><input type="number" step="any" id="loc-step" value="0.25"></label>
+          <label class="field" title="Fine pass: the edge is where the surface first falls this far below the flat top = the top of the roll-off"><span>Edge top mm</span><input type="number" step="any" id="loc-fine" value="0.1"></label>
           <label class="field" title="Auto find: how far from work zero to look for each edge"><span>Max reach mm</span><input type="number" step="any" id="loc-search" value="45"></label>
+          <label class="field hidden" data-shape="circle" title="Refine / Auto find: how many directions round the circle to find the edge in. 8 is good; use more for a chipped or flatted part (an edge far off the circle is left out)."><span>Edge points</span><input type="number" id="loc-dirs" value="8" min="3" max="72"></label>
         </div>
-        <div class="row"><button class="btn" id="loc-refine" title="Measure each edge precisely, starting from the current outline">&#8982; Refine with laser</button><span class="grow"></span>
-          <button class="btn" id="loc-go" title="Find the outline from scratch (work zero must be on the die)">Auto find</button></div>
+        <div class="row"><button class="btn" id="loc-refine" title="Measure the edge precisely, starting from the current outline">&#8982; Refine with laser</button><span class="grow"></span>
+          <button class="btn" id="loc-go" title="Find the outline from scratch (work zero must be on the part)">Auto find</button></div>
         <dl class="kv small" id="loc-res"></dl>
         <div class="row"><label class="field" style="width:120px"><span>Scan inset mm</span><input type="number" step="any" id="loc-inset" value="0.5"></label><span class="grow"></span>
           <button class="btn sm" id="loc-fill" style="align-self:end">Scan region = outline &minus; inset</button></div>
         <div class="sec-h" style="margin-top:4px"><h3>3 &middot; Check the outline by eye</h3></div>
-        <div class="hint">Drives the laser spot round the found die corners at the current Z. With <b>Stop at corners</b> it waits at each one until you press Resume, so you can look at where the red spot sits.</div>
+        <div class="hint" id="tr-hint">Drives the laser spot round the found die corners at the current Z. With <b>Stop at corners</b> it waits at each one until you press Resume, so you can look at where the red spot sits.</div>
         <div class="grid3">
           <label class="field"><span>Speed mm/min</span><input type="number" step="any" id="tr-feed" value="300"></label>
-          <label class="field" title="+ = outside the die, - = inside"><span>Offset mm</span><input type="number" step="any" id="tr-off" value="0"></label>
+          <label class="field" title="+ = outside the part, - = inside"><span>Offset mm</span><input type="number" step="any" id="tr-off" value="0"></label>
           <label class="field"><span>Loops</span><input type="number" id="tr-loops" value="1" min="1" max="10"></label>
         </div>
-        <div class="row"><label class="chk small"><input type="checkbox" id="tr-stop" checked> Stop at corners</label><span class="grow"></span>
+        <div class="row"><label class="chk small"><input type="checkbox" id="tr-stop" checked> <span id="tr-stop-l">Stop at corners</span></label><span class="grow"></span>
           <button class="btn sm ghost" id="loc-clear" title="Forget the found outline">Clear outline</button>
           <button class="btn primary" id="tr-go">&#9634; Trace outline</button></div>
       </section>
       <section class="sec">
-        <div class="sec-h"><h3>Height map of the die</h3></div>
+        <div class="sec-h"><h3>Height map of the part</h3></div>
         <div class="hint">Once the outline is verified: fills a grid inside it with the most accurate settings
           (raster, 400 ms settle, 200 samples, 3 &micro;m noise limit with retries, drift check every 100 points).
           Check the estimate, <b>Preview on map</b>, then <b>Start scan</b>.</div>
@@ -312,8 +335,9 @@
         </div>
       </section>
       <section class="sec">
-        <div class="sec-h"><h3>Regions (work coordinates)</h3><button class="btn sm" id="r-addreg">+ Add region</button></div>
-        <div class="hint">Jog the laser to one corner and press <b>A = here</b>, then to the opposite corner and press <b>B = here</b>.</div>
+        <div class="sec-h"><h3>Regions (work coordinates)</h3><div class="row"><button class="btn sm" id="r-addreg">+ Add region</button><button class="btn sm" id="r-addround" title="A round region: centre + diameter">+ Round region</button></div></div>
+        <div class="hint">Rectangle: jog the laser to one corner and press <b>A = here</b>, then to the opposite corner and press <b>B = here</b>.
+          Round: <b>Centre = here</b>, then jog to the edge and press <b>Edge = here</b> (or type the &Oslash;).</div>
         <div id="regions" style="display:grid;gap:8px"></div>
       </section>
       <section class="sec">
@@ -377,6 +401,7 @@
       {"do": "move", "x": 5, "y": 5}, {"do": "measure"}]},
     {"do": "gcode", "lines": ["G1 X10 F1000"]},
     {"do": "scan", "recipe": {"regions": [{"x0":-10,"y0":-10,"x1":10,"y1":10}], "pitch_x": 2}},
+    {"do": "scan", "recipe": {"regions": [{"shape":"circle","cx":0,"cy":0,"diameter":48}], "pitch_x": 2}},
     {"do": "dwell", "seconds": 2},
     {"do": "set_zero", "axes": "XY"},
     {"do": "home"}, {"do": "note", "text": "done"}
@@ -481,9 +506,10 @@
   <li><b>Set the height.</b> <i>Laser</i> tab → <b>Auto standoff</b>. Z moves until the reading is mid-range (37.5 mm from the sensor face).
     Optional: <b>Z floor = here</b> so nothing can move the laser lower.</li>
   <li><b>Set work zero</b> roughly at the die centre: <i>Position</i> → <b>Zero XY here</b>.</li>
-  <li><b>Find the die.</b> <i>Scan</i> tab → <i>Die outline</i> → <b>Auto find</b>. Work zero moves to the die centre and the
-    rotation is stored. Check it with <b>▢ Trace outline</b> (the spot stops at each corner; press <b>Resume</b> to go on).</li>
-  <li><b>Scan.</b> <i>Height map of the die</i> → type the <b>Sample ID / SN</b> → <b>★ Standard data collection</b> →
+  <li><b>Find the die.</b> <i>Scan</i> tab → <i>Part outline</i> → <b>Auto find</b>. Work zero moves to the die centre and the
+    rotation is stored. Check it with <b>▢ Trace outline</b> (the spot stops at each corner; press <b>Resume</b> to go on).
+    For a round part (disk, wafer) set <i>Shape</i> to <b>Round</b> first, see <a href="#h-round">Round parts</a>.</li>
+  <li><b>Scan.</b> <i>Height map of the part</i> → type the <b>Sample ID / SN</b> → <b>★ Standard data collection</b> →
     <b>Preview on map</b> → <b>▶ Start scan</b>. A full die is about 50 minutes. Pause / Resume / Stop are in the top bar.
     (Or load a saved recipe instead, see <a href="#h-scan">Scan tab</a>.)</li>
   <li><b>Read the result.</b> <i>Results</i> tab → click the session → bow, warpage, tilt. <b>Show plot</b> for 2D / 3D,
@@ -496,7 +522,7 @@
 <table class="htable">
   <tr><td><b>Top bar</b></td><td>Connection, machine state, <i>homed</i> pill, live laser distance, <b>? Help</b>, <b>Hold</b> / <b>Resume</b>, <b>STOP</b>, <b>E-STOP</b>.</td></tr>
   <tr><td><b>Left</b></td><td>Position (work / machine), Jog pad, Go to, Setup &amp; protection, Saved positions, Feed override.</td></tr>
-  <tr><td><b>Centre</b></td><td><b>Bed map</b>: the bed, head, scan plan, measured points, die outline. Click it to pick a target.
+  <tr><td><b>Centre</b></td><td><b>Bed map</b>: the bed, head, scan plan, measured points, part outline. Click it to pick a target.
     <b>Results plot</b>: the selected scan. <i>Show</i> boxes turn layers on and off; <b>Fit bed</b> / <b>Fit job</b> / <b>Follow head</b> zoom.</td></tr>
   <tr><td><b>Right tabs</b></td><td>Laser · Scan · Programs · Results · Machine · Console. The <b>?</b> at the end opens this guide at the tab you are on.</td></tr>
   <tr><td><b>Bottom bar</b></td><td>Feed, overrides, limit pins, work offset (WCO), last message, live link dot.</td></tr>
@@ -534,7 +560,7 @@
 
 <section id="h-scan">
 <h2>5 · Scan tab</h2>
-<h3>Find the die (Die outline)</h3>
+<h3>Find the die (Part outline, Shape: Rectangle)</h3>
 <p>Zero XY roughly on the die centre and set the standoff on the die first. Then pick one:</p>
 <ol>
   <li><b>Corners by eye</b> (about ±0.1–0.2 mm): jog the spot onto each corner, press <b>= here</b> (any order) → <b>Use these 4 corners</b>.</li>
@@ -543,13 +569,32 @@
 </ol>
 <p>All three move work zero to the die centre and store its rotation. <i>Expected X / Y</i> is only a check (warns if off by &gt;1 mm).
   <b>Trace outline</b> drives the spot round the corners so you can see it is right. <b>Scan region = outline − inset</b> fills a scan region inside it.</p>
+<h3 id="h-round">Round parts (Part outline, Shape: Round)</h3>
+<p>For disks, wafers and other round parts. Set <i>Shape</i> to <b>Round</b>, zero XY roughly on the part centre and set the standoff on it.
+  Type the <b>Expected Ø</b> if you know it (a check only: warns if the result is more than 1 mm off). Then pick one:</p>
+<ol>
+  <li><b>Centre + one edge point</b> (quickest): jog the spot onto the centre → <b>= here</b> on the <i>Centre</i> row,
+    then onto the edge → <b>+ Edge point = here</b> → <b>Use these points</b>. The radius is the distance between the two.
+    With only the centre set, the Expected Ø is used as the size.</li>
+  <li><b>3 or more points on the edge</b> (most accurate by eye): jog onto the edge at several places all the way round,
+    pressing <b>+ Edge point = here</b> each time (5–8 points is good) → <b>Use these points</b>. They are fitted to the best circle,
+    so the centre is not needed. The line under the points shows the fit as you go: Ø, how far the worst point is off the circle,
+    and how much of the edge the points cover.</li>
+  <li><b>Refine with laser</b> (about ±0.02–0.05 mm): from the circle you entered, measures the edge in <i>Edge points</i> directions
+    (default 8) and fits a circle. An edge that is far off the circle (a chip or a flat) is left out and named in the result.</li>
+  <li><b>Auto find</b>: walks out from work zero in every direction, fits a rough circle, then refines it. Needs work zero on the part.</li>
+</ol>
+<p>All of them move work zero to the centre of the circle. <b>Trace outline</b> drives the spot round the circle and stops at
+  +X, +Y, −X and −Y. <b>Scan region = outline − inset</b> and <b>★ Standard data collection</b> make a round scan region
+  (Ø = found Ø − 2 × inset), so no grid point lands off the part. Points by eye are kept in machine X/Y, so they survive a change of work zero.</p>
 <h3>Standard data collection</h3>
-<p>The one-click full-die map: 1 mm grid, 0.5 mm inside the outline, 200 samples, 400 ms settle, drift check every 100 points.
+<p>The one-click full-part map: 1 mm grid, 0.5 mm inside the outline, 200 samples, 400 ms settle, drift check every 100 points.
   It checks first (outline found, homed, laser mid-range). Then <b>Preview on map</b> → <b>▶ Start scan</b>.</p>
 <h3>Your own scan (Recipe)</h3>
 <ol>
   <li><b>Name</b> and <b>Sample ID</b>. Type <b>Sample</b>, or <b>Reference flat (baseline)</b> when scanning the flat reference.</li>
-  <li><b>+ Add region</b> → jog to one corner → <b>A = here</b> → opposite corner → <b>B = here</b>. Several regions are allowed.</li>
+  <li><b>+ Add region</b> → jog to one corner → <b>A = here</b> → opposite corner → <b>B = here</b>. Several regions are allowed.
+    <b>+ Round region</b> → <b>Centre = here</b> → jog to the edge → <b>Edge = here</b> (or type the Ø): only grid points inside the circle are measured.</li>
   <li>Set <b>Pitch X / Y</b>. The estimate shows the point count and time. <b>Preview on map</b> → <b>▶ Start scan</b>.</li>
 </ol>
 <table class="htable">
@@ -557,7 +602,7 @@
   <tr><td>Samples / Settle</td><td>Readings averaged per point / wait after each move. More = quieter, slower.</td></tr>
   <tr><td>Drift check every</td><td>Goes back to the first point every N points; the drift is removed in the analysis.</td></tr>
   <tr><td>Retries / Max σ</td><td>A point noisier than Max σ is re-measured up to <i>Retries</i> times.</td></tr>
-  <tr><td>Rotation °</td><td>Turns the grid with the part (filled in from the die outline).</td></tr>
+  <tr><td>Rotation °</td><td>Turns the grid with the part (filled in from the die outline; 0 for round parts).</td></tr>
   <tr><td>Subtract baseline</td><td>Removes the machine's own shape using a reference-flat scan.</td></tr>
 </table>
 <p><b>Saved recipes:</b> pick → <b>Load</b>; <b>Save</b> keeps the current one. <b>Import JSON</b> / <b>Export JSON</b> move recipe files
@@ -580,8 +625,12 @@
 <h2>7 · Results tab</h2>
 <ol>
   <li>Click a session in the list (newest first).</li>
-  <li>Read the numbers: <b>Bow</b> (+ = dome, centre high), <b>PV</b> (peak-to-valley after removing tilt), RMS, tilt, curvature radii.</li>
-  <li><b>Show plot</b> → centre view: <i>2D</i> / <i>3D</i> / <i>Drift</i>, <i>Plane removed</i> or <i>Raw height</i>. <b>Show on bed map</b> overlays it.</li>
+  <li>Read the numbers: <b>Bow</b> (+ = dome, centre high), <b>PV</b> (peak-to-valley after removing tilt), RMS, tilt, curvature radii.
+    For a rectangle, bow is the fitted centre minus the mean of the four corners; for a <b>round</b> scan it is the centre minus the mean
+    round the edge of the scanned circle (<i>Bow (centre vs edge)</i>).</li>
+  <li><b>Show plot</b> → centre view: <i>2D</i> / <i>3D</i> / <i>Drift</i>, <i>Plane removed</i> or <i>Raw height</i>. <b>Show on bed map</b> overlays it.
+    Round scans also have <b>Radial</b>: the height averaged round rings, from the centre out to the edge (0 at the outermost ring), with the
+    min–max of each ring and the bow fit. A dome falls from the centre to the edge; a ring that sits off the fit is a local bump or dip.</li>
   <li>Take it away: <b>points.csv</b> (every point), <b>results.json</b>, <b>3D report</b> (one HTML file that opens offline).</li>
 </ol>
 <ul>
@@ -626,7 +675,10 @@
   <tr><td>Banner says LOCKED / ALARM</td><td><b>⌂ Home</b>. If it only needs clearing, <b>Unlock</b>. After an E-STOP during a move, always Home.</td></tr>
   <tr><td>“Scan outside the allowed travel”</td><td>The region or work zero is off. Check the scan plan on the bed map; re-zero and Preview again.</td></tr>
   <tr><td>Noisy points / many retries</td><td>Let the laser warm up, raise Settle and Samples, keep the reading near mid-range, clean the surface.</td></tr>
-  <tr><td>Auto find fails</td><td>Work zero must be on the die and the standoff set on the die. Otherwise enter corners by eye, then Refine.</td></tr>
+  <tr><td>Auto find fails</td><td>Work zero must be on the part and the standoff set on it. Otherwise enter corners / edge points by eye, then Refine.</td></tr>
+  <tr><td>Round: “points cover only … deg”</td><td>The edge points sit on one side of the part. Add points all the way round (at least half the edge), then Use these points again.</td></tr>
+  <tr><td>Round: “edge point N is … mm off”</td><td>That point was placed off the edge (or the part has a flat or chip there). Clear it with its ✕ and place it again, or move it.</td></tr>
+  <tr><td>Round: “diameter differs from the expected”</td><td>Check the Expected Ø, and that the points are on the outer edge, not on a step or bevel.</td></tr>
   <tr><td>Jog goes the wrong way on screen</td><td>Machine tab → <b>Mirror X</b> / <b>Mirror Y</b>.</td></tr>
   <tr><td>Reading shows -- or out of range</td><td>The part is too near or far: jog Z, then <b>Auto standoff</b>.</td></tr>
 </table>

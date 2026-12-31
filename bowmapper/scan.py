@@ -9,7 +9,8 @@ warm-up) can be measured and removed.
 Recipe (all X/Y in WORK coordinates, Z in machine coordinates):
 {
   "name": "MI300X die", "sample_id": "SN123", "kind": "sample" | "baseline",
-  "regions": [{"name": "Die", "x0": 0, "y0": 0, "x1": 40, "y1": 47}],
+  "regions": [{"name": "Die", "x0": 0, "y0": 0, "x1": 40, "y1": 47},
+              {"name": "Disk", "shape": "circle", "cx": 0, "cy": 0, "diameter": 50}],
   "pitch_x": 1.0, "pitch_y": 1.0,
   "pattern": "serpentine" | "raster",
   "samples": 100, "settle_ms": 300, "feed": 1500,
@@ -56,10 +57,25 @@ def normalize(recipe: dict, defaults: dict) -> dict:
     for i, g in enumerate(r.get("regions") or []):
         g = dict(g)
         g.setdefault("name", f"Region {i + 1}")
-        for k in ("x0", "y0", "x1", "y1"):
-            if g.get(k) in (None, ""):
-                raise Refused(f"{g['name']}: {k} is missing.")
-            g[k] = float(g[k])
+        if str(g.get("shape") or "").lower() in ("circle", "round"):
+            # round region: centre (part frame, default work zero) + diameter (or r)
+            g["shape"] = "circle"
+            for k in ("cx", "cy"):
+                g[k] = 0.0 if g.get(k) in (None, "") else float(g[k])
+            d = g.get("diameter")
+            if d in (None, "") and g.get("r") not in (None, ""):
+                d = 2 * float(g["r"])
+            if d in (None, ""):
+                raise Refused(f"{g['name']}: the diameter is missing.")
+            g["diameter"] = float(d)
+            g["r"] = g["diameter"] / 2
+            if g["r"] <= 0:
+                raise Refused(f"{g['name']}: the diameter must be above 0.")
+        else:
+            for k in ("x0", "y0", "x1", "y1"):
+                if g.get(k) in (None, ""):
+                    raise Refused(f"{g['name']}: {k} is missing.")
+                g[k] = float(g[k])
         g["pitch_x"] = _f(g, "pitch_x", _f(r, "pitch_x", 1.0))
         g["pitch_y"] = _f(g, "pitch_y", _f(r, "pitch_y", g["pitch_x"]))
         if g["pitch_x"] <= 0 or g["pitch_y"] <= 0:
@@ -82,10 +98,50 @@ def _axis(a: float, b: float, pitch: float) -> list[float]:
     return [lo + span * i / n for i in range(n + 1)]
 
 
+def _circle_axis(c: float, radius: float, pitch: float) -> list[float]:
+    """Grid lines across a circle: symmetric about the centre, so the centre is a grid point
+    and the outermost lines touch the edge; spacing as close to `pitch` as that allows."""
+    half = max(1, int(round(radius / pitch)))
+    return [c + radius * (i - half) / half for i in range(2 * half + 1)]
+
+
+def _circle_points(g: dict, pattern: str) -> list[dict]:
+    """Grid points inside a round region. ix / iy index the square grid round it, so the
+    maps and the cleaning see an ordinary grid with the corners outside the circle empty."""
+    cx, cy, R = g["cx"], g["cy"], g["r"]
+    xs = _circle_axis(cx, R, g["pitch_x"])
+    ys = _circle_axis(cy, R, g["pitch_y"])
+    out = []
+    row = 0
+    for iy, y in enumerate(ys):
+        cols = [ix for ix, x in enumerate(xs) if (x - cx) ** 2 + (y - cy) ** 2 <= R * R * (1 + 1e-9)]
+        if not cols:
+            continue
+        if pattern == "serpentine" and row % 2 == 1:
+            cols.reverse()
+        row += 1
+        for k, ix in enumerate(cols):
+            out.append({"region": g["name"], "ix": ix, "iy": iy, "x": xs[ix], "y": y, "row_start": k == 0})
+    return out
+
+
+def region_outline(g: dict, n: int = 96) -> list[tuple[float, float]]:
+    """A region's outline in the part frame: its 4 corners, or a polygon round a circle."""
+    if g.get("shape") == "circle":
+        return [(g["cx"] + g["r"] * math.cos(2 * math.pi * k / n), g["cy"] + g["r"] * math.sin(2 * math.pi * k / n))
+                for k in range(n)]
+    return [(g["x0"], g["y0"]), (g["x1"], g["y0"]), (g["x1"], g["y1"]), (g["x0"], g["y1"])]
+
+
 def build_points(r: dict) -> list[dict]:
     """Ordered measurement points (work coordinates)."""
     pts = []
     for g in r["regions"]:
+        if g.get("shape") == "circle":
+            pts.extend(_circle_points(g, r["pattern"]))
+            if len(pts) > MAX_POINTS:
+                raise Refused(f"More than {MAX_POINTS} points: increase the pitch.")
+            continue
         xs = _axis(g["x0"], g["x1"], g["pitch_x"])
         ys = _axis(g["y0"], g["y1"], g["pitch_y"])
         for iy, y in enumerate(ys):
@@ -309,14 +365,15 @@ def analyze_session(sess: Session, baseline_id: str | None = "meta", drift_corre
                     clean: bool | None = None) -> dict:
     """Analyse a session and save results.json. None = use the session's saved choice (default on)."""
     baseline_id, base_pts, drift_correct, clean = session_inputs(sess, baseline_id, drift_correct, clean)
-    res = analysis.analyze(sess.points(), sess.drift(), base_pts, drift_correct=drift_correct, clean=clean)
+    res = analysis.analyze(sess.points(), sess.drift(), base_pts, drift_correct=drift_correct, clean=clean,
+                           regions=sess.recipe().get("regions"))
     res["baseline_id"] = baseline_id if base_pts else None
     res["session"] = sess.id
     sess.save_results(res)
     o = res.get("overall", {})
     upd = {"clean": clean, "drift_correct": drift_correct}
     if o.get("ok"):
-        upd["summary"] = {k: o.get(k) for k in ("bow_um", "warpage_pv_um", "tilt_mrad", "rms_um", "shape")}
+        upd["summary"] = {k: o.get(k) for k in ("bow_um", "warpage_pv_um", "tilt_mrad", "rms_um", "shape", "bow_def")}
     sess.update_meta(**upd)
     return res
 

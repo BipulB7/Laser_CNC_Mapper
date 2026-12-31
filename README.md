@@ -63,7 +63,7 @@ With the standoff set on the silicon, every one of these surfaces is within the 
 - Its edge **rolls off over about 0.6 mm**; it isn't a sharp step.
 - Past the edge the surface is uneven (38.2–38.6 mm). About 5 mm further out there is a feature 2.2 mm higher.
 
-Scan tab → **Die outline**. Start by zeroing XY roughly at the die centre and setting the standoff on the die. Then use one of these:
+Scan tab → **Part outline** (Shape: **Rectangle**). Start by zeroing XY roughly at the die centre and setting the standoff on the die. Then use one of these:
 
 1. **Corners by eye** (fast, about ±0.1–0.2 mm)
    1. Jog the red spot onto each corner (0.1 / 0.01 steps near it) and press **= here**, or type work X/Y. Order doesn't matter.
@@ -85,9 +85,27 @@ Every laser run is saved as a *locate* session. In Results, **Show profiles** pl
 
 **Scan region = outline − inset** fills a scan region inside the outline, with its rotation.
 
+## Round parts (disks, wafers)
+
+Scan tab → **Part outline** → Shape **Round (disk, wafer)**. Zero XY roughly at the part centre and set the standoff on it. **Expected Ø** is only a check (a warning if the result is more than 1 mm off); with a centre and no edge point it is used as the size. Then use one of these:
+
+1. **Points by eye** (fast). Jog the red spot and press **= here**, or type work X/Y:
+   - **Centre + 1 edge point**: the radius is the distance between them (with 2 edge points, the mean, and a warning if they differ by more than 0.3 mm);
+   - or **3 or more points on the edge**, spread all the way round: a best-fit circle (algebraic start, then geometric least squares), so the centre isn't needed. 5–8 points is good. It reports the worst point's distance off the circle and how much of the edge the points cover, and warns below 180° coverage or above 0.3 mm off.
+
+   A live preview under the points (and a dashed circle on the bed map) shows the circle before you press **Use these points**.
+2. **Refine with laser** (precise). From the current circle it walks out across the edge in *Edge points* directions (default 8), with the same coarse / fine edge stage as the rectangle, and fits a circle. An edge more than 0.2 mm off the circle (a chip or a flat) is left out and named, as long as 5 edges are left.
+3. **Auto find.** Walks out from work zero in the same directions to get a rough circle, then refines it. With an Expected Ø, Max reach is raised to reach the edge if needed.
+
+All of them move work zero to the centre. The outline is stored as a circle (`align.shape = "circle"`; one outline at a time, so a new circle replaces a rectangle and the other way round). **Trace outline** drives the spot round the circle in short straight segments (within 5 µm of the true circle) and stops at +X, +Y, −X and −Y.
+
+**Round scan regions.** `{"shape": "circle", "cx": 0, "cy": 0, "diameter": 48}` in a recipe (or **+ Round region** on the Scan tab, or **Scan region = outline − inset**). The grid is symmetric about the centre, so the centre and the four edge points are grid points, and only points inside the circle are measured.
+
+**Round results.** Bow is the bow fit's centre minus its mean round the edge of the scanned circle (*Bow (centre vs edge)*), not the corners of the bounding box, which would sit off the part. Twist is the xy term on that edge. **Radial** (Results plot) shows the height averaged round rings, one pitch wide, against the distance from the centre, relative to the outermost ring, with each ring's min–max and the bow fit. The 3-D report marks the centre and four edge points of the bow fit.
+
 ### Standard data collection (full die height map)
 
-Scan tab → **Height map of the die** → **★ Standard data collection**. Use it after the outline has been verified with Trace outline. It fills the recipe with:
+Scan tab → **Height map of the part** → **★ Standard data collection**. For a round outline it makes a round region (Ø = found Ø − 2 × inset, rotation 0) with the same settings. Use it after the outline has been verified with Trace outline. It fills the recipe with:
 
 | Setting | Value | Why |
 |---|---|---|

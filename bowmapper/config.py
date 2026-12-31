@@ -137,6 +137,13 @@ class Config:
             self.save()
             return copy.deepcopy(self.data)
 
+    def put(self, key: str, value) -> dict:
+        """Replace one top-level entry whole (update() merges dicts, which would keep stale keys)."""
+        with self._lock:
+            self.data[key] = copy.deepcopy(value)
+            self.save()
+            return copy.deepcopy(self.data)
+
     def snapshot(self) -> dict:
         with self._lock:
             return copy.deepcopy(self.data)

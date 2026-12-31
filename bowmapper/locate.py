@@ -22,6 +22,9 @@ centre, rotation stored, outline drawn, Trace outline available):
                   cannot creep down the slope). About +/-0.02-0.05 mm.
   Auto find       Walks out from work zero in +/-X, +/-Y to get a rough
                   outline, then runs the same precise edge stage as Refine.
+
+Round parts (disks, wafers) have the same three routes with a circle instead
+of a rectangle: see the "round parts" section at the end of this file.
 """
 
 from __future__ import annotations
@@ -270,11 +273,13 @@ def _finish(machine: Machine, bus, fit: dict, source: str, sess_id: str | None, 
     cm = [fit["center"][0] + wco[0], fit["center"][1] + wco[1]]
     fit["center_machine"] = [round(v, 4) for v in cm]
     fit["corners_machine"] = die_corners(cm, fit["width"], fit["height"], fit["angle_deg"])
+    fit["shape"] = "rect"
     machine.set_work_origin_machine_xy(cm[0], cm[1])
-    cfg = machine.cfg.update({"align": {"angle_deg": round(fit["angle_deg"], 5), "width": round(fit["width"], 4),
-                                        "height": round(fit["height"], 4), "center_machine": fit["center_machine"],
-                                        "corners_machine": fit["corners_machine"], "source": source,
-                                        "time": time.strftime("%Y-%m-%d %H:%M:%S"), "session": sess_id}})
+    # put(), not update(): a previous round outline must not leave its keys behind
+    cfg = machine.cfg.put("align", {"shape": "rect", "angle_deg": round(fit["angle_deg"], 5), "width": round(fit["width"], 4),
+                                    "height": round(fit["height"], 4), "center_machine": fit["center_machine"],
+                                    "corners_machine": fit["corners_machine"], "source": source,
+                                    "time": time.strftime("%Y-%m-%d %H:%M:%S"), "session": sess_id})
     bus.publish("config", {"config": cfg})
     msg = (f"Die outline ({source}): {fit['width']:.3f} x {fit['height']:.3f} mm, rotation {fit['angle_deg']:+.3f} deg. "
            "Work zero moved to its centre.")
@@ -341,6 +346,8 @@ def refine(machine: Machine, laser, bus, job: Job, p: dict) -> dict:
     a0 = machine.cfg.snapshot().get("align")
     if not a0 or not a0.get("center_machine"):
         raise Refused("No outline to refine. Enter the 4 corners (or run Auto find) first.")
+    if is_round(a0):
+        raise Refused("The current outline is round. Switch Shape to Round to refine it, or enter 4 corners for a rectangular part.")
     q = {**DEFAULTS, **{k: v for k, v in p.items() if v not in (None, "")}}
     sess = _job_session("Refine die outline", q, machine, laser)
     job.result = {"session": sess.id}
@@ -395,6 +402,8 @@ def start_find_silicon(machine: Machine, laser, bus, params: dict) -> Job:
 
 def start_refine(machine: Machine, laser, bus, params: dict) -> Job:
     _ready(machine, laser)
+    if is_round(machine.cfg.snapshot().get("align")):
+        raise Refused("The current outline is round. Switch Shape to Round to refine it, or enter 4 corners for a rectangular part.")
     p = _with_template(params)
     return machine.start_job("locate", "Refine die outline", lambda job: refine(machine, laser, bus, job, p))
 
@@ -417,7 +426,9 @@ def start_trace(machine: Machine, bus, params: dict) -> Job:
     """Drive the laser spot round the die outline so it can be checked by eye."""
     a = machine.cfg.snapshot().get("align")
     if not a or not a.get("center_machine"):
-        raise Refused("No die outline yet. Enter the corners or run a find first.")
+        raise Refused("No outline yet. Enter the corners / edge points or run a find first.")
+    if is_round(a):
+        return _start_trace_round(machine, a, params)
     offset = float(params.get("offset_mm") or 0.0)
     feed = float(params.get("feed") or 300.0)
     stop = bool(params.get("stop_at_corners", True))
@@ -447,3 +458,392 @@ def start_trace(machine: Machine, bus, params: dict) -> Job:
                 machine.job_dwell(job, 1.0)
 
     return machine.start_job("trace", "Trace die outline", run)
+
+
+# ================================================================== round parts (disks, wafers)
+# The same three routes as the rectangle, ending in the same place (work zero at the centre,
+# outline drawn, Trace and Standard data collection available), stored as
+# cfg["align"] = {"shape": "circle", "center_machine", "radius", "diameter", ...}.
+#
+#   By eye      Centre + 1 edge point (radius = the distance), centre + Expected diameter,
+#               or 3+ points anywhere on the edge -> best-fit circle (centre not needed).
+#   Refine      From the current circle: walks out across the edge in N directions
+#               (default 8) with the same coarse / fine edge stage as the rectangle,
+#               then fits a circle. An edge that is far off the circle (a clip, chip or
+#               flat) is dropped and reported, as long as 5 or more edges are left.
+#   Auto find   Rough walks out from work zero in N directions -> rough circle -> Refine.
+
+ROUND_DEFAULTS = {**DEFAULTS, "directions": 8, "max_edge_resid": 0.2}
+ROUND_STOPS = ["+X", "+Y", "-X", "-Y"]        # trace stops, counter-clockwise from +X
+MANUAL_WORST_MM = 0.3                          # a hand-placed edge point further off the circle is flagged
+MIN_COVERAGE_DEG = 180.0                       # edge points spread over less than this give a poor circle
+
+
+def is_round(align: dict | None) -> bool:
+    return bool(align) and align.get("shape") == "circle"
+
+
+def fit_circle(pts: list) -> dict:
+    """Best-fit circle through 3 or more points on the edge (any order, any spacing).
+
+    Algebraic (Kasa) fit to start, then geometric least squares on the distances
+    (Gauss-Newton), which stays unbiased when the points cover only part of the edge.
+    Quality: RMS / worst radial residual, out-of-round spread (max - min residual), and
+    how much of the edge the points cover (360 minus the largest angular gap).
+    """
+    P = np.asarray([[float(p[0]), float(p[1])] for p in pts], dtype=float)
+    n = len(P)
+    if n < 3:
+        raise Refused("Need at least 3 points on the edge.")
+    x, y = P[:, 0], P[:, 1]
+    C = P - P.mean(axis=0)
+    sv = np.linalg.svd(C, compute_uv=False)
+    if sv[0] < 0.5:
+        raise Refused("The edge points are too close together.")
+    if sv[1] < 1e-3 * sv[0]:
+        raise Refused("The edge points lie on a straight line, not round an edge.")
+    (D, E, F), *_ = np.linalg.lstsq(np.c_[x, y, np.ones(n)], -(x * x + y * y), rcond=None)
+    cx, cy = -D / 2, -E / 2
+    r2 = cx * cx + cy * cy - F
+    if not math.isfinite(r2) or r2 <= 0:
+        raise Refused("These points do not lie on a circle.")
+    r = math.sqrt(r2)
+    for _ in range(50):
+        dx, dy = x - cx, y - cy
+        d = np.hypot(dx, dy)
+        if d.min() < 1e-9:
+            break
+        step, *_ = np.linalg.lstsq(np.c_[-dx / d, -dy / d, -np.ones(n)], -(d - r), rcond=None)
+        cx, cy, r = cx + step[0], cy + step[1], r + step[2]
+        if np.abs(step).max() < 1e-12:
+            break
+    if not (math.isfinite(r) and 0.25 < r < 1000):
+        raise Refused("These points do not give a sensible circle (are they on one straight edge?).")
+    res = np.hypot(x - cx, y - cy) - r
+    ang = np.sort(np.degrees(np.arctan2(y - cy, x - cx)) % 360.0)
+    gaps = np.diff(np.r_[ang, ang[0] + 360.0])
+    k = int(np.abs(res).argmax())
+    return {"center": [float(cx), float(cy)], "radius": float(r), "diameter": float(2 * r), "n_points": n,
+            "rms_mm": float(np.sqrt(np.mean(res ** 2))), "worst_mm": float(abs(res[k])), "worst_point": k + 1,
+            "out_of_round_mm": float(res.max() - res.min()), "residuals_mm": [round(float(v), 4) for v in res],
+            "coverage_deg": float(360.0 - gaps.max()), "points": [[float(a), float(b)] for a, b in P]}
+
+
+def fit_circle_robust(pts: list, labels: list[str], max_resid: float, min_keep: int = 5) -> tuple[dict, list[str]]:
+    """fit_circle, dropping the worst edge while it is more than max_resid off the circle
+    (and at least min_keep are left). Returns (fit, what was dropped)."""
+    pts, labels = list(pts), list(labels)
+    dropped = []
+    fit = fit_circle(pts)
+    while fit["worst_mm"] > max_resid and len(pts) > min_keep:
+        k = fit["worst_point"] - 1
+        dropped.append(f"{labels[k]} ({fit['residuals_mm'][k]:+.2f} mm off the circle)")
+        del pts[k], labels[k]
+        fit = fit_circle(pts)
+    fit["labels"] = labels
+    return fit, dropped
+
+
+def round_warnings(fit: dict, worst_limit: float) -> list[str]:
+    warn = []
+    if fit.get("n_points", 0) >= 3 and fit.get("coverage_deg") is not None and fit["coverage_deg"] < MIN_COVERAGE_DEG:
+        warn.append(f"the edge points cover only {fit['coverage_deg']:.0f} deg of the edge: spread them round the whole part")
+    if fit.get("n_points", 0) >= 4 and fit.get("worst_mm", 0) > worst_limit:
+        warn.append(f"edge point {fit['worst_point']} is {fit['worst_mm']:.2f} mm off the best circle "
+                    "(mis-placed, or the part is not round there)")
+    return warn
+
+
+def manual_circle(machine: Machine, bus, centre_machine, edge_machine: list, params: dict) -> dict:
+    """Circle from points placed by eye (machine X/Y). No motion.
+
+    3+ edge points: best-fit circle (a centre mark, if given, is only compared with it).
+    Centre + 1-2 edge points: radius = mean distance. Centre only: radius = Expected diameter / 2.
+    """
+    if not machine.g.connected:
+        raise Refused("Not connected to the CNC.")
+    wco = machine.g.wco
+    to_w = lambda p: [float(p[0]) - wco[0], float(p[1]) - wco[1]]
+    ok = lambda p: p is not None and len(p) >= 2 and p[0] not in (None, "") and p[1] not in (None, "")
+    c = to_w(centre_machine) if ok(centre_machine) else None
+    E = [to_w(p) for p in (edge_machine or []) if ok(p)]
+    D = params.get("diameter")
+    D = float(D) if D not in (None, "") and float(D) > 0 else None
+    notes = []
+    if len(E) >= 3:
+        fit = fit_circle(E)
+        source = f"{len(E)} edge points (best fit)"
+        fit["warnings"] = round_warnings(fit, MANUAL_WORST_MM)
+        if len(E) == 3:
+            notes.append("3 points always fit a circle exactly: add more to check it")
+        if c:
+            off = math.hypot(c[0] - fit["center"][0], c[1] - fit["center"][1])
+            fit["centre_mark_offset_mm"] = round(off, 4)
+            notes.append(f"your centre mark is {off:.2f} mm from the fitted centre (the fit is used)")
+    elif c and E:
+        d = [math.hypot(e[0] - c[0], e[1] - c[1]) for e in E]
+        if min(d) < 0.5:
+            raise Refused("The edge point is on the centre: put it on the edge of the part.")
+        r = sum(d) / len(d)
+        fit = {"center": c, "radius": r, "diameter": 2 * r, "n_points": len(E), "points": E, "warnings": []}
+        source = "centre + 1 edge point" if len(E) == 1 else "centre + 2 edge points"
+        if len(E) == 2:
+            fit["out_of_round_mm"] = abs(d[0] - d[1])
+            if abs(d[0] - d[1]) > MANUAL_WORST_MM:
+                fit["warnings"].append(f"the 2 edge points are {abs(d[0] - d[1]):.2f} mm different distances from the centre")
+    elif c and D:
+        fit = {"center": c, "radius": D / 2, "diameter": D, "n_points": 0, "points": [], "warnings": []}
+        source = "centre + expected diameter"
+        notes.append("size taken from Expected diameter, not measured: add one edge point to measure it")
+    else:
+        raise Refused("Set the centre plus one edge point (or an Expected diameter), or 3 or more points on the edge.")
+    fit["notes"] = notes
+    return _finish_round(machine, bus, fit, source, None, {} if source.endswith("expected diameter") else params)
+
+
+def _edge_at(level: float, walk: dict, step: float, thr: float) -> float:
+    """Edge position from a fine walk: the knee of a gradual roll-off, or midway across a sharp step.
+
+    A sharp step (the first off-part point is already far below / above the part) has nothing to
+    extrapolate, so the midpoint between the last on-part and first off-part point is used."""
+    slope = []
+    for s, h in walk["tail"]:                 # the off-part points still on the roll-off, in order
+        if h is None or not math.isfinite(h) or abs(h - level) > 5 * thr:
+            break
+        slope.append((s, h))
+    if len(slope) >= 2 and abs(slope[-1][1] - slope[0][1]) >= thr / 2:
+        return knee(level, slope, walk["s_in"], walk["s_out"], step)
+    return (walk["s_in"] + walk["s_out"]) / 2
+
+
+def _radial_edges(pr: _Prober, job: Job, q: dict, cx: float, cy: float, r: float, ref: float,
+                  first: int, total: int) -> tuple[list, list, list, list]:
+    """Precise edge in each of N directions from (cx, cy), starting `back_off` inside radius r."""
+    n = max(3, min(72, int(q["directions"])))
+    back = float(q["back_off"])
+    pts, labels, details, skipped = [], [], [], []
+    for k in range(n):
+        ang = 360.0 * k / n
+        label = f"edge {ang:05.1f}"
+        job.detail["phase"] = f"edge {k + 1}/{n} ({ang:.0f} deg)"
+        job.progress = {"done": first + k, "total": total}
+        dx, dy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        s0 = max(0.5, r - back)
+        try:
+            c1 = pr.walk(label, cx, cy, dx, dy, s0, r + back + 3, float(q["coarse_step"]), ref,
+                         float(q["threshold"]), lag=float(q["lag"]))
+            level = c1["level"]
+            c2 = pr.walk(label + "-fine", cx, cy, dx, dy, max(s0, c1["s_in"] - 0.5), c1["s_out"] + 0.6,
+                         float(q["fine_step"]), level, float(q["fine_threshold"]), lag=None)
+        except EdgeError as e:
+            skipped.append(f"{ang:.0f} deg: {e}")
+            continue
+        e = _edge_at(level, c2, float(q["fine_step"]), float(q["fine_threshold"]))
+        pt = (cx + dx * e, cy + dy * e)
+        pts.append(pt)
+        labels.append(f"{ang:.0f} deg")
+        details.append({"profile": label, "angle_deg": round(ang, 2), "edge_work": [round(pt[0], 4), round(pt[1], 4)],
+                        "level_mm": round(level, 4), "edge_r_mm": round(e, 4)})
+    return pts, labels, details, skipped
+
+
+def _fit_edges(pts, labels, skipped, q) -> dict:
+    if len(pts) < 3:
+        raise Refused("Found the edge in fewer than 3 directions: " + "; ".join(skipped))
+    fit, dropped = fit_circle_robust(pts, labels, float(q["max_edge_resid"]))
+    fit["warnings"] = round_warnings(fit, float(q["max_edge_resid"]))
+    fit["notes"] = []
+    if skipped:
+        fit["notes"].append("no edge found at " + "; ".join(skipped))
+    if dropped:
+        fit["notes"].append("left out " + "; ".join(dropped) + ": a clip, chip or flat?")
+    if len(fit["points"]) < 5 and (skipped or dropped):
+        fit["warnings"].append(f"only {len(fit['points'])} edges were usable")
+    return fit
+
+
+def _finish_round(machine: Machine, bus, fit: dict, source: str, sess_id: str | None, q: dict) -> dict:
+    """Common end for round parts: checks, work zero to the centre, store + publish the outline."""
+    warn = list(fit.get("warnings", []))
+    D = q.get("diameter")
+    if D not in (None, "") and float(D) > 0:
+        D = float(D)
+        fit["nominal_diameter"] = D
+        fit["size_error_mm"] = round(fit["diameter"] - D, 4)
+        if abs(fit["size_error_mm"]) > 1.0:
+            warn.append(f"diameter differs from the expected {D:g} mm by {fit['size_error_mm']:+.2f} mm")
+    fit["warnings"] = warn
+    fit["ok"] = not warn
+    fit["source"] = source
+    fit["shape"] = "circle"
+    wco = machine.g.wco
+    cm = [fit["center"][0] + wco[0], fit["center"][1] + wco[1]]
+    fit["center_machine"] = [round(v, 4) for v in cm]
+    fit["edge_machine"] = [[round(p[0] + wco[0], 4), round(p[1] + wco[1], 4)] for p in fit.get("points") or []]
+    machine.set_work_origin_machine_xy(cm[0], cm[1])
+    align = {"shape": "circle", "angle_deg": 0.0, "radius": round(fit["radius"], 4), "diameter": round(fit["diameter"], 4),
+             "center_machine": fit["center_machine"], "edge_machine": fit["edge_machine"], "source": source,
+             "time": time.strftime("%Y-%m-%d %H:%M:%S"), "session": sess_id}
+    for k in ("rms_mm", "out_of_round_mm", "coverage_deg"):
+        if fit.get(k) is not None:
+            align[k] = round(float(fit[k]), 4)
+    cfg = machine.cfg.put("align", align)
+    bus.publish("config", {"config": cfg})
+    msg = f"Round outline ({source}): diameter {fit['diameter']:.3f} mm. Work zero moved to its centre."
+    bus.note("warn" if warn else "ok", msg + (" Note: " + "; ".join(warn) if warn else ""))
+    return fit
+
+
+def find_round(machine: Machine, laser, bus, job: Job, p: dict) -> dict:
+    """Automatic: rough walks out from work zero in N directions, rough circle, then the precise edges."""
+    q = {**ROUND_DEFAULTS, **{k: v for k, v in p.items() if v not in (None, "")}}
+    D = float(q["diameter"]) if q.get("diameter") not in (None, "") and float(q["diameter"]) > 0 else None
+    reach = float(q["reach"])
+    if D and reach < D / 2 + 5:
+        reach = D / 2 + 10                       # look far enough for the expected size
+    n = max(3, min(72, int(q["directions"])))
+    sess = _job_session("Find round part (auto)", q, machine, laser)
+    job.result = {"session": sess.id}
+    machine.g.send("G21G90", timeout=5)
+    pr = _Prober(machine, laser, job, sess, bus, int(q["samples"]), int(q["settle_ms"]))
+    try:
+        ref = pr.height(0.0, 0.0, "centre")
+        if ref is None:
+            raise Refused("No laser reading at work zero. Put the laser on the part (work zero there) and set the standoff.")
+        rough, labels, skipped = [], [], []
+        for k in range(n):
+            ang = 360.0 * k / n
+            job.detail["phase"] = f"rough outline: {ang:.0f} deg"
+            job.progress = {"done": k, "total": 2 * n}
+            dx, dy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+            try:
+                r_ = pr.walk(f"rough {ang:05.1f}", 0.0, 0.0, dx, dy, float(q["rough_step"]), reach,
+                             float(q["rough_step"]), ref, float(q["threshold"]), lag=float(q["lag"]))
+            except EdgeError as e:
+                skipped.append(f"{ang:.0f} deg: {e}")
+                continue
+            s = (r_["s_in"] + r_["s_out"]) / 2
+            rough.append((dx * s, dy * s))
+            labels.append(f"{ang:.0f} deg")
+        if len(rough) < 3:
+            raise Refused("Rough walks found the edge in fewer than 3 directions (" + "; ".join(skipped) +
+                          "). Is work zero on the part, and Max reach big enough?")
+        rfit, _ = fit_circle_robust(rough, labels, 1.0)
+        cx, cy, r = rfit["center"][0], rfit["center"][1], rfit["radius"]
+        if r < 2 * float(q["back_off"]):
+            raise Refused(f"Rough circle only {2 * r:.1f} mm across: work zero may be on a small feature, not the part.")
+        ref2 = pr.height(cx, cy, "centre (rough)")
+        pts, labels, details, skipped2 = _radial_edges(pr, job, q, cx, cy, r, ref if ref2 is None else ref2, n, 2 * n)
+        fit = _fit_edges(pts, labels, skipped2, q)
+        fit.update({"profiles": details, "rough": {"center": [round(cx, 4), round(cy, 4)], "diameter": round(2 * r, 4)}})
+        fit = _finish_round(machine, bus, fit, "auto", sess.id, q)
+    except Exception as e:
+        _close_session(sess, bus, None, str(e))
+        raise
+    _close_round_session(sess, bus, fit)
+    job.result.update({"fit": fit})
+    return fit
+
+
+def refine_round(machine: Machine, laser, bus, job: Job, p: dict) -> dict:
+    """Precise edges in N directions, starting from the current round outline."""
+    a0 = machine.cfg.snapshot().get("align")
+    if not is_round(a0):
+        raise Refused("No round outline to refine. Place the centre + an edge point (or 3+ edge points), or run Auto find, first.")
+    q = {**ROUND_DEFAULTS, **{k: v for k, v in p.items() if v not in (None, "")}}
+    n = max(3, min(72, int(q["directions"])))
+    sess = _job_session("Refine round outline", q, machine, laser)
+    job.result = {"session": sess.id}
+    machine.g.send("G21G90", timeout=5)
+    pr = _Prober(machine, laser, job, sess, bus, int(q["samples"]), int(q["settle_ms"]))
+    wco = machine.g.wco
+    cx, cy = a0["center_machine"][0] - wco[0], a0["center_machine"][1] - wco[1]
+    try:
+        ref = pr.height(cx, cy, "centre")
+        if ref is None:
+            raise Refused("No laser reading at the outline centre. Set the standoff on the part first.")
+        pts, labels, details, skipped = _radial_edges(pr, job, q, cx, cy, float(a0["radius"]), ref, 0, n)
+        fit = _fit_edges(pts, labels, skipped, q)
+        fit.update({"profiles": details,
+                    "change_from_previous_mm": {"centre": [round(fit["center"][0] - cx, 4), round(fit["center"][1] - cy, 4)],
+                                                "diameter": round(fit["diameter"] - float(a0["diameter"]), 4)}})
+        fit = _finish_round(machine, bus, fit, "laser refine", sess.id, q)
+    except Exception as e:
+        _close_session(sess, bus, None, str(e))
+        raise
+    _close_round_session(sess, bus, fit)
+    job.result.update({"fit": fit})
+    return fit
+
+
+def _close_round_session(sess: Session, bus, fit: dict) -> None:
+    sess.save_results({"locate": fit})
+    sess.update_meta(status="done", n_done=len(sess.points()),
+                     locate={k: fit.get(k) for k in ("shape", "center_machine", "diameter", "rms_mm", "warnings", "source")})
+    bus.publish("sessions_changed", {"id": sess.id})
+
+
+def start_find_round(machine: Machine, laser, bus, params: dict) -> Job:
+    _ready(machine, laser)
+    return machine.start_job("locate", "Find round part (auto)", lambda job: find_round(machine, laser, bus, job, dict(params)))
+
+
+def start_refine_round(machine: Machine, laser, bus, params: dict) -> Job:
+    _ready(machine, laser)
+    if not is_round(machine.cfg.snapshot().get("align")):
+        raise Refused("No round outline to refine. Place the centre + an edge point (or 3+ edge points), or run Auto find, first.")
+    return machine.start_job("locate", "Refine round outline", lambda job: refine_round(machine, laser, bus, job, dict(params)))
+
+
+def circle_path(center, radius: float, a0: float, a1: float, max_chord_err: float = 0.005) -> list[list[float]]:
+    """Points along an arc (degrees, counter-clockwise), close enough that the straight segments
+    stay within max_chord_err of the true circle. Excludes the start point."""
+    r = max(radius, 1e-6)
+    step = math.degrees(2 * math.acos(max(-1.0, 1 - max_chord_err / r))) if r > max_chord_err else 90.0
+    step = max(0.5, min(5.0, step))
+    n = max(1, math.ceil(abs(a1 - a0) / step))
+    return [[center[0] + r * math.cos(math.radians(a0 + (a1 - a0) * j / n)),
+             center[1] + r * math.sin(math.radians(a0 + (a1 - a0) * j / n))] for j in range(1, n + 1)]
+
+
+def _start_trace_round(machine: Machine, a: dict, params: dict) -> Job:
+    """Drive the laser spot round the circle, stopping at +X, +Y, -X, -Y so it can be checked by eye."""
+    offset = float(params.get("offset_mm") or 0.0)
+    feed = float(params.get("feed") or 300.0)
+    stop = bool(params.get("stop_at_corners", True))
+    loops = max(1, min(10, int(params.get("loops") or 1)))
+    r = float(a["radius"]) + offset
+    if r < 0.5:
+        raise Refused("Offset puts the trace inside the centre.")
+    c = a["center_machine"]
+    stops = [90.0 * k for k in range(4 * loops + 1)]          # 0, 90, ... 360 x loops
+    arcs = [circle_path(c, r, stops[n - 1], stops[n]) for n in range(1, len(stops))]
+    z = machine.g.mpos[2]
+    for seg in arcs[:4]:
+        for x, y in seg:
+            machine.check_target([x, y, z], "Trace outline")
+    start = [c[0] + r, c[1]]
+
+    def run(job: Job):
+        machine.g.send("G21G90", timeout=5)
+        last = len(stops) - 1
+        machine.job_move(job, x=start[0], y=start[1], feed=float(machine.cfg["machine"]["travel_feed_xy"]))
+        for n in range(len(stops)):
+            if n:
+                seg = arcs[n - 1]
+                for j, (x, y) in enumerate(seg):
+                    machine.job_move(job, x=x, y=y, feed=feed, wait=j == len(seg) - 1)
+            job.progress = {"done": n, "total": last}
+            if n == last:
+                break
+            k = n % 4
+            where = f"Point {k + 1}/4 ({ROUND_STOPS[k]} side)" + (f", loop {n // 4 + 1}/{loops}" if loops > 1 else "")
+            if stop:
+                extra = f" ({offset:+.2f} mm outside)" if offset > 0 else f" ({-offset:.2f} mm inside)" if offset < 0 else ""
+                machine.prompt_pause(job, f"{where}: check the laser spot sits on the edge{extra}. Resume for the next one.")
+                job.message = ""
+            else:
+                job.message = where
+                machine.job_dwell(job, 1.0)
+
+    return machine.start_job("trace", "Trace round outline", run)

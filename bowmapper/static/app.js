@@ -504,9 +504,21 @@ const Map2 = {
         c.fillText(p.name, px + 7, py + 3);
       }
     }
-    // found die outline (Find silicon)
+    // found part outline: round (disk / wafer)
     const al = S.cfg && S.cfg.align;
-    if (S.layers.die && al && al.corners_machine) {
+    if (S.layers.die && al && al.shape === 'circle' && al.center_machine) {
+      const [ccx, ccy] = this.toScr(al.center_machine[0], al.center_machine[1]), rr = al.radius * this.scale;
+      c.save(); c.strokeStyle = css('--ok'); c.lineWidth = 2; c.setLineDash([]);
+      c.fillStyle = css('--ok-soft'); c.beginPath(); c.arc(ccx, ccy, rr, 0, Math.PI * 2); c.fill(); c.stroke();
+      c.beginPath(); c.moveTo(ccx - 7, ccy); c.lineTo(ccx + 7, ccy); c.moveTo(ccx, ccy - 7); c.lineTo(ccx, ccy + 7); c.stroke();
+      c.fillStyle = css('--ok');
+      for (const p of al.edge_machine || []) { const [sx, sy] = this.toScr(p[0], p[1]); c.beginPath(); c.arc(sx, sy, 2.5, 0, Math.PI * 2); c.fill(); }
+      c.font = `600 11.5px ${css('--sans')}`;
+      c.fillText(`Ø ${fmt(al.diameter, 2)} mm`, ccx + rr * 0.72 + 6, ccy - rr * 0.72 - 6);
+      c.restore();
+    }
+    // found die outline (Find silicon)
+    if (S.layers.die && al && al.shape !== 'circle' && al.corners_machine) {
       c.save(); c.strokeStyle = css('--ok'); c.lineWidth = 2; c.setLineDash([]);
       c.fillStyle = css('--ok-soft'); c.beginPath();
       al.corners_machine.forEach((p, i) => { const [sx, sy] = this.toScr(p[0], p[1]); if (i) c.lineTo(sx, sy); else c.moveTo(sx, sy); });
@@ -519,8 +531,29 @@ const Map2 = {
       c.fillText(`Die ${fmt(al.width, 2)} × ${fmt(al.height, 2)} mm  ${fmt(al.angle_deg, 2)}°`, tx, ty - 10);
       c.restore();
     }
+    // round-part points entered by eye (not yet used), with the circle they make
+    if (S.shape === 'circle' && S.round) {
+      c.save(); c.strokeStyle = css('--warn'); c.fillStyle = css('--warn'); c.lineWidth = 2; c.font = `600 11px ${css('--sans')}`;
+      const f = roundPreview();
+      if (f && f.r > 0) {
+        const [fx, fy] = this.toScr(f.c[0], f.c[1]);
+        c.setLineDash([5, 4]); c.lineWidth = 1.5; c.beginPath(); c.arc(fx, fy, f.r * this.scale, 0, Math.PI * 2); c.stroke(); c.setLineDash([]); c.lineWidth = 2;
+      }
+      if (S.round.c) {
+        const [sx, sy] = this.toScr(S.round.c[0], S.round.c[1]);
+        c.beginPath(); c.moveTo(sx - 8, sy); c.lineTo(sx + 8, sy); c.moveTo(sx, sy - 8); c.lineTo(sx, sy + 8); c.stroke();
+        c.fillText('Centre', sx + 8, sy - 8);
+      }
+      S.round.e.forEach((p, i) => {
+        if (!p) return;
+        const [sx, sy] = this.toScr(p[0], p[1]);
+        c.beginPath(); c.moveTo(sx - 6, sy - 6); c.lineTo(sx + 6, sy + 6); c.moveTo(sx + 6, sy - 6); c.lineTo(sx - 6, sy + 6); c.stroke();
+        c.fillText(String(i + 1), sx + 7, sy - 7);
+      });
+      c.restore();
+    }
     // corners entered by eye (not yet used)
-    if (S.corners) {
+    if (S.corners && S.shape !== 'circle') {
       c.save(); c.strokeStyle = css('--warn'); c.fillStyle = css('--warn'); c.lineWidth = 2; c.font = `600 11px ${css('--sans')}`;
       for (const k of CORNER_KEYS) {
         const p = S.corners[k]; if (!p) continue;
@@ -552,7 +585,8 @@ const Map2 = {
         c.beginPath();
         ol.pts.forEach((p, i) => { const [sx, sy] = this.toScr(p[0], p[1]); if (i) c.lineTo(sx, sy); else c.moveTo(sx, sy); });
         c.closePath(); c.stroke();
-        const [lx, ly] = this.toScr(ol.pts[3][0], ol.pts[3][1]);
+        const lp = ol.shape === 'circle' ? ol.pts[Math.floor(ol.pts.length * 3 / 8)] : ol.pts[3];
+        const [lx, ly] = this.toScr(lp[0], lp[1]);
         c.fillStyle = css('--accent'); c.font = `10.5px ${css('--sans')}`; c.fillText(ol.name, lx + 3, ly - 4);
       }
       const rad = Math.max(1, Math.min(3, this.scale * 0.15));
@@ -631,6 +665,10 @@ $('#target-x').addEventListener('click', () => { S.target = null; $('#targetchip
 $('#m-fitbed').addEventListener('click', () => Map2.fitBed());
 $('#m-fitjob').addEventListener('click', () => {
   const al = S.cfg && S.cfg.align;
+  if (al && al.shape === 'circle' && al.center_machine && !S.overlay.plan && !S.overlay.program && !S.overlay.live.pts.length) {
+    const [x, y] = al.center_machine, r = al.radius + 8;
+    Map2.fit(x - r, y - r, x + r, y + r); return;
+  }
   if (al && al.corners_machine && !S.overlay.plan && !S.overlay.program && !S.overlay.live.pts.length) {
     const xs = al.corners_machine.map((p) => p[0]), ys = al.corners_machine.map((p) => p[1]);
     Map2.fit(Math.min(...xs) - 8, Math.min(...ys) - 8, Math.max(...xs) + 8, Math.max(...ys) + 8); return;
@@ -785,6 +823,16 @@ function drawTrend() {
 /* ================================================================ scan tab */
 let recipe = { kind: 'sample', regions: [] };
 function regionCard(r, i) {
+  if (r.shape === 'circle') {
+    return `<div class="region" data-i="${i}">
+    <div class="row"><input class="grow" data-k="name" value="${esc(r.name)}"><span class="badge mut">round</span><button class="btn sm ghost" data-rdel="${i}" title="Remove region">✕</button></div>
+    <div class="coords">
+      <span>Centre</span><input type="number" step="any" data-k="cx" value="${r.cx ?? ''}" placeholder="X"><input type="number" step="any" data-k="cy" value="${r.cy ?? ''}" placeholder="Y"><button class="btn sm" data-here="c">Centre = here</button>
+      <span>Ø mm</span><input type="number" step="any" data-k="diameter" value="${r.diameter ?? ''}" placeholder="diameter" style="grid-column:span 2"><button class="btn sm" data-here="e" title="Jog to the edge of the round area: Ø = 2 × the distance from the centre">Edge = here</button>
+    </div>
+    <div class="muted small mono">${r.cx != null && r.cy != null && r.diameter ? `circle Ø ${fmt(r.diameter, 2)} mm` : 'set the centre and the diameter'}</div>
+  </div>`;
+  }
   return `<div class="region" data-i="${i}">
     <div class="row"><input class="grow" data-k="name" value="${esc(r.name)}"><button class="btn sm ghost" data-rdel="${i}" title="Remove region">✕</button></div>
     <div class="coords">
@@ -798,6 +846,11 @@ function renderRegions() { $('#regions').innerHTML = recipe.regions.map(regionCa
 $('#r-addreg').addEventListener('click', () => {
   const w = S.m ? S.m.wpos : [0, 0, 0];
   recipe.regions.push({ name: `Region ${recipe.regions.length + 1}`, x0: +w[0].toFixed(3), y0: +w[1].toFixed(3), x1: null, y1: null });
+  renderRegions(); scheduleEstimate();
+});
+$('#r-addround').addEventListener('click', () => {
+  const w = S.m ? S.m.wpos : [0, 0, 0];
+  recipe.regions.push({ name: `Region ${recipe.regions.length + 1}`, shape: 'circle', cx: +w[0].toFixed(3), cy: +w[1].toFixed(3), diameter: null });
   renderRegions(); scheduleEstimate();
 });
 $('#regions').addEventListener('input', (e) => {
@@ -814,7 +867,13 @@ $('#regions').addEventListener('click', (e) => {
     if (!S.m || !S.m.connected) { toast('warn', 'Connect first.'); return; }
     const r = recipe.regions[+h.closest('.region').dataset.i];
     const w = S.m.wpos;
-    if (h.dataset.here === '0') { r.x0 = +w[0].toFixed(3); r.y0 = +w[1].toFixed(3); } else { r.x1 = +w[0].toFixed(3); r.y1 = +w[1].toFixed(3); }
+    if (h.dataset.here === 'c') { r.cx = +w[0].toFixed(3); r.cy = +w[1].toFixed(3); }
+    else if (h.dataset.here === 'e') {
+      if (r.cx == null || r.cy == null) { toast('warn', 'Set the centre first.'); return; }
+      const d = 2 * Math.hypot(w[0] - r.cx, w[1] - r.cy);
+      if (d < 0.5) { toast('warn', 'That is the centre: jog to the edge of the round area first.'); return; }
+      r.diameter = +d.toFixed(3);
+    } else if (h.dataset.here === '0') { r.x0 = +w[0].toFixed(3); r.y0 = +w[1].toFixed(3); } else { r.x1 = +w[0].toFixed(3); r.y1 = +w[1].toFixed(3); }
     renderRegions(); scheduleEstimate();
   }
 });
@@ -847,8 +906,8 @@ function scheduleEstimate() { clearTimeout(estT); estT = setTimeout(doEstimate, 
 ['#r-px', '#r-py', '#r-pattern', '#r-samples', '#r-settle', '#r-feed', '#r-drift', '#r-rot'].forEach((s) => $(s).addEventListener('input', scheduleEstimate));
 async function doEstimate(show) {
   const r = readRecipe();
-  const ready = r.regions.length && r.regions.every((g) => ['x0', 'y0', 'x1', 'y1'].every((k) => g[k] != null));
-  if (!ready) { $('#r-est').textContent = r.regions.length ? 'Set both corners of every region.' : 'Add a region.'; $('#r-errs').innerHTML = ''; S.overlay.plan = null; Map2.request(); return null; }
+  const ready = r.regions.length && r.regions.every((g) => (g.shape === 'circle' ? ['cx', 'cy', 'diameter'] : ['x0', 'y0', 'x1', 'y1']).every((k) => g[k] != null));
+  if (!ready) { $('#r-est').textContent = r.regions.length ? 'Set both corners (or the centre and Ø) of every region.' : 'Add a region.'; $('#r-errs').innerHTML = ''; S.overlay.plan = null; Map2.request(); return null; }
   try {
     const res = await fetch('/api/scan/estimate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r) });
     const j = await res.json();
@@ -900,8 +959,24 @@ async function loadAlign(jobEvt) {
   } catch (_) { return; }
   const a = LOC.align, b = $('#loc-badge');
   const fit = jobEvt && jobEvt.result && jobEvt.result.fit;
-  if (a) { b.className = 'badge ok'; b.textContent = `ALIGNED ${String(a.time || '').slice(11, 16)}`; }
+  if (!LOC.shapeSet) { LOC.shapeSet = true; setShape(a ? (a.shape === 'circle' ? 'circle' : 'rect') : S.shape); }
+  if (a) { b.className = 'badge ok'; b.textContent = `${a.shape === 'circle' ? 'ROUND' : 'ALIGNED'} ${String(a.time || '').slice(11, 16)}`; }
+  else { b.className = 'badge mut'; b.textContent = 'NOT ALIGNED'; }
   const rows = [];
+  if (a && a.shape === 'circle') {
+    rows.push(['Centre (machine)', `${fmt(a.center_machine[0], 3)}, ${fmt(a.center_machine[1], 3)}`], ['Diameter found', `${fmt(a.diameter, 3)} mm`]);
+    if (fit) {
+      if (fit.source) rows.unshift(['From', esc(fit.source)]);
+      if (fit.size_error_mm != null) rows.push(['vs expected', `${fmt(fit.size_error_mm, 3)} mm`]);
+      if (fit.n_points >= 3 && fit.rms_mm != null) rows.push(['Points vs circle', `${fit.n_points} points · RMS ${fmt(fit.rms_mm, 3)} · worst ${fmt(fit.worst_mm, 3)} mm · cover ${fmt(fit.coverage_deg, 0)}°`]);
+      if (fit.change_from_previous_mm) rows.push(['Refine moved centre by', `${fmt(fit.change_from_previous_mm.centre[0], 3)}, ${fmt(fit.change_from_previous_mm.centre[1], 3)} mm · Ø ${fmt(fit.change_from_previous_mm.diameter, 3)} mm`]);
+      if (fit.notes && fit.notes.length) rows.push(['Note', fit.notes.map(esc).join('; ')]);
+      if (fit.warnings && fit.warnings.length) rows.push(['Check', fit.warnings.map(esc).join('; ')]);
+      if (!fit.ok || (fit.warnings && fit.warnings.length)) { b.className = 'badge warn'; b.textContent = 'ROUND, CHECK'; }
+    }
+    $('#loc-res').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+    return;
+  }
   if (a) rows.push(['Centre (machine)', `${fmt(a.center_machine[0], 3)}, ${fmt(a.center_machine[1], 3)}`], ['Size found', `${fmt(a.width, 3)} × ${fmt(a.height, 3)} mm`], ['Rotation', `${fmt(a.angle_deg, 3)}°`]);
   if (fit) {
     if (fit.source) rows.unshift(['From', fit.source]);
@@ -921,10 +996,124 @@ $('#loc-tpl').addEventListener('change', () => {
   if (t) { $('#loc-w').value = t.width; $('#loc-h').value = t.height; }
 });
 $('#loc-swap').addEventListener('click', () => { const w = $('#loc-w').value; $('#loc-w').value = $('#loc-h').value; $('#loc-h').value = w; });
-const locParams = () => ({ width: num($('#loc-w').value), height: num($('#loc-h').value), threshold: num($('#loc-step').value),
-  fine_threshold: num($('#loc-fine').value), reach: num($('#loc-search').value) });
-$('#loc-go').addEventListener('click', () => post('/api/locate/silicon', locParams()).then(() => setCenter('map')).catch(() => { }));
-$('#loc-refine').addEventListener('click', () => post('/api/locate/refine', locParams()).then(() => setCenter('map')).catch(() => { }));
+const locParams = () => (S.shape === 'circle'
+  ? { diameter: num($('#rd-d').value), threshold: num($('#loc-step').value), fine_threshold: num($('#loc-fine').value), reach: num($('#loc-search').value), directions: num($('#loc-dirs').value) }
+  : { width: num($('#loc-w').value), height: num($('#loc-h').value), threshold: num($('#loc-step').value), fine_threshold: num($('#loc-fine').value), reach: num($('#loc-search').value) });
+$('#loc-go').addEventListener('click', () => post(S.shape === 'circle' ? '/api/locate/round/find' : '/api/locate/silicon', locParams()).then(() => setCenter('map')).catch(() => { }));
+$('#loc-refine').addEventListener('click', () => post(S.shape === 'circle' ? '/api/locate/round/refine' : '/api/locate/refine', locParams()).then(() => setCenter('map')).catch(() => { }));
+
+/* ---- shape of the part: rectangle (die) or round (disk, wafer); remembered in this browser */
+S.shape = (() => { try { return localStorage.getItem('bm.shape') === 'circle' ? 'circle' : 'rect'; } catch (_) { return 'rect'; } })();
+function setShape(v) {
+  S.shape = v === 'circle' ? 'circle' : 'rect';
+  try { localStorage.setItem('bm.shape', S.shape); } catch (_) { }
+  $$('#loc-shape button').forEach((x) => x.classList.toggle('on', x.dataset.v === S.shape));
+  $$('[data-shape]').forEach((el) => el.classList.toggle('hidden', el.dataset.shape !== S.shape));
+  const round = S.shape === 'circle';
+  $('#tr-hint').innerHTML = round
+    ? 'Drives the laser spot round the found circle at the current Z. With <b>Stop at points</b> it waits at +X, +Y, −X and −Y until you press Resume, so you can look at where the red spot sits.'
+    : 'Drives the laser spot round the found die corners at the current Z. With <b>Stop at corners</b> it waits at each one until you press Resume, so you can look at where the red spot sits.';
+  $('#tr-stop-l').textContent = round ? 'Stop at points' : 'Stop at corners';
+  const a = LOC.align;
+  if (a && (a.shape === 'circle') !== round) toast('info', `The current outline is ${a.shape === 'circle' ? 'round' : 'a rectangle'}. A new ${round ? 'round' : 'rectangle'} outline replaces it.`);
+  renderRound(); Map2.request();
+}
+$('#loc-shape').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && b.dataset.v !== S.shape) setShape(b.dataset.v); });
+
+/* ---- round part by eye: centre and edge points in MACHINE X/Y (survive a change of work zero), shown as work X/Y */
+S.round = (() => { try { const r = JSON.parse(localStorage.getItem('bm.round') || 'null'); return r && Array.isArray(r.e) ? r : null; } catch (_) { return null; } })() || { c: null, e: [] };
+function saveRound() { try { localStorage.setItem('bm.round', JSON.stringify(S.round)); } catch (_) { } renderRoundFit(); Map2.request(); }
+/* the circle the entered points make (machine X/Y), as the server will fit it: 3+ edge points -> best fit; centre + edge -> mean distance */
+function fitCircleJS(P) {
+  const n = P.length, mx = P.reduce((a, p) => a + p[0], 0) / n, my = P.reduce((a, p) => a + p[1], 0) / n;
+  let suu = 0, svv = 0, suv = 0, suuu = 0, svvv = 0, suvv = 0, svuu = 0;
+  for (const [x, y] of P) { const u = x - mx, v = y - my; suu += u * u; svv += v * v; suv += u * v; suuu += u * u * u; svvv += v * v * v; suvv += u * v * v; svuu += v * u * u; }
+  const det = suu * svv - suv * suv;
+  if (Math.abs(det) < 1e-9 * Math.max(1, suu * svv)) return null;        // on a line
+  const b1 = (suuu + suvv) / 2, b2 = (svvv + svuu) / 2;
+  const uc = (b1 * svv - b2 * suv) / det, vc = (b2 * suu - b1 * suv) / det;
+  const c = [mx + uc, my + vc], r = Math.sqrt(uc * uc + vc * vc + (suu + svv) / n);
+  const res = P.map((p) => Math.hypot(p[0] - c[0], p[1] - c[1]) - r);
+  const ang = P.map((p) => ((Math.atan2(p[1] - c[1], p[0] - c[0]) * 180 / Math.PI) + 360) % 360).sort((a, b) => a - b);
+  let gap = 0; ang.forEach((a, i) => { gap = Math.max(gap, (i + 1 < n ? ang[i + 1] : ang[0] + 360) - a); });
+  let worst = 0, wi = 0; res.forEach((v, i) => { if (Math.abs(v) > worst) { worst = Math.abs(v); wi = i; } });
+  return { c, r, worst, wi, cover: 360 - gap };
+}
+function roundPreview() {
+  const R = S.round, E = R.e.filter(Boolean), D = num($('#rd-d').value);
+  if (E.length >= 3) { const f = fitCircleJS(E); return f && f.r < 1000 ? { ...f, kind: 'fit' } : null; }
+  if (R.c && E.length) return { c: R.c, r: E.reduce((a, p) => a + Math.hypot(p[0] - R.c[0], p[1] - R.c[1]), 0) / E.length, kind: 'centre' };
+  if (R.c && D) return { c: R.c, r: D / 2, kind: 'nominal' };
+  return null;
+}
+function renderRoundFit() {
+  const f = roundPreview(), E = S.round.e.filter(Boolean), D = num($('#rd-d').value), el = $('#rd-fit');
+  if (!f) {
+    el.innerHTML = `<span class="muted">${E.length ? `${E.length} edge point${E.length > 1 ? 's' : ''}: add ${3 - E.length} more, or set the centre.` : 'Set the centre + 1 edge point, or 3+ edge points.'}</span>`;
+    return;
+  }
+  const w = (S.m && S.m.wco) || [0, 0, 0];
+  let t = `Circle Ø ${fmt(2 * f.r, 3)} mm · centre work ${fmt(f.c[0] - w[0], 3)}, ${fmt(f.c[1] - w[1], 3)}`;
+  if (f.kind === 'nominal') t += ' · size from Expected Ø';
+  if (D && f.kind !== 'nominal') t += ` · ${fmt(2 * f.r - D, 2)} vs expected`;
+  const warn = [];
+  if (f.kind === 'fit') {
+    t += ` · worst point ${fmt(f.worst, 3)} mm · covers ${fmt(f.cover, 0)}°`;
+    if (f.cover < 180) warn.push('spread the points round more of the edge');
+    if (E.length >= 4 && f.worst > 0.3) warn.push(`point ${f.wi + 1} is ${fmt(f.worst, 2)} mm off the circle`);
+  }
+  if (D && f.kind !== 'nominal' && Math.abs(2 * f.r - D) > 1) warn.push('size is more than 1 mm off the expected Ø');
+  el.innerHTML = esc(t) + (warn.length ? `<br><span style="color:var(--warn)">! ${esc(warn.join('; '))}</span>` : '');
+}
+function renderRound() {
+  const w = (S.m && S.m.wco) || [0, 0, 0], R = S.round;
+  const row = (lab, hint, key, p, del) => `<div class="row" style="flex-wrap:nowrap"><span style="width:92px" class="small"><b>${lab}</b>${hint ? `<br><span class="muted">${hint}</span>` : ''}</span>
+      <input type="number" step="any" data-rx="${key}" value="${p ? (p[0] - w[0]).toFixed(3) : ''}" placeholder="work X" style="width:88px">
+      <input type="number" step="any" data-ry="${key}" value="${p ? (p[1] - w[1]).toFixed(3) : ''}" placeholder="work Y" style="width:88px">
+      <button class="btn sm" data-rhere="${key}">= here</button>${del ? `<button class="btn sm ghost" data-rdelp="${key}" title="Remove">✕</button>` : ''}</div>`;
+  $('#rd-points').innerHTML = row('Centre', 'optional with 3+', 'c', R.c, !!R.c) + R.e.map((p, i) => row(`Edge ${i + 1}`, '', String(i), p, true)).join('');
+  renderRoundFit();
+}
+$('#rd-points').addEventListener('click', (e) => {
+  const h = e.target.closest('[data-rhere]'), d = e.target.closest('[data-rdelp]');
+  if (h) {
+    if (!S.m || !S.m.connected) { toast('warn', 'Connect first.'); return; }
+    const p = [+S.m.mpos[0].toFixed(4), +S.m.mpos[1].toFixed(4)];
+    if (h.dataset.rhere === 'c') S.round.c = p; else S.round.e[+h.dataset.rhere] = p;
+  } else if (d) {
+    if (d.dataset.rdelp === 'c') S.round.c = null; else S.round.e.splice(+d.dataset.rdelp, 1);
+  } else return;
+  saveRound(); renderRound();
+});
+$('#rd-points').addEventListener('change', (e) => {
+  const k = e.target.dataset.rx || e.target.dataset.ry; if (k == null) return;
+  const w = (S.m && S.m.wco) || [0, 0, 0];
+  const x = num($(`[data-rx="${k}"]`).value), y = num($(`[data-ry="${k}"]`).value);
+  const p = x == null || y == null ? null : [x + w[0], y + w[1]];
+  if (k === 'c') S.round.c = p; else S.round.e[+k] = p;
+  saveRound();
+});
+$('#rd-add').addEventListener('click', () => {
+  if (!S.m || !S.m.connected) { toast('warn', 'Connect first.'); return; }
+  const p = [+S.m.mpos[0].toFixed(4), +S.m.mpos[1].toFixed(4)];
+  const near = S.round.e.find((q) => q && Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.05);
+  if (near) { toast('warn', 'There is already a point here: jog to another place on the edge.'); return; }
+  S.round.e.push(p); saveRound(); renderRound();
+});
+$('#rd-type').addEventListener('click', () => { S.round.e.push(null); saveRound(); renderRound(); const ins = $$('#rd-points [data-rx]'); if (ins.length) ins[ins.length - 1].focus(); });
+$('#rd-clear').addEventListener('click', () => { S.round = { c: null, e: [] }; saveRound(); renderRound(); });
+$('#rd-d').addEventListener('input', () => { renderRoundFit(); Map2.request(); });
+$('#rd-use').addEventListener('click', async () => {
+  const E = S.round.e.filter(Boolean);
+  if (!(E.length >= 3 || (S.round.c && (E.length || num($('#rd-d').value))))) { toast('warn', 'Set the centre + 1 edge point (or an Expected Ø), or 3 or more edge points.'); return; }
+  try {
+    const j = await post('/api/locate/round/manual', { centre: S.round.c, edge: E, diameter: num($('#rd-d').value) });
+    loadAlign({ result: { fit: j.fit } });
+    setTimeout(renderRound, 400);
+    setCenter('map');
+  } catch (_) { }
+});
+setShape(S.shape);   // show the remembered shape until the outline (loadAlign) says otherwise
 
 /* corners by eye: stored in MACHINE X/Y (survive a change of work zero), shown as work X/Y */
 const CORNER_KEYS = ['bl', 'br', 'fl', 'fr'];
@@ -972,11 +1161,20 @@ $('#tr-go').addEventListener('click', () => post('/api/locate/trace', {
   feed: num($('#tr-feed').value) || 300, offset_mm: num($('#tr-off').value) || 0, loops: num($('#tr-loops').value) || 1, stop_at_corners: $('#tr-stop').checked,
 }).then(() => setCenter('map')).catch(() => { }));
 $('#loc-clear').addEventListener('click', async () => {
-  if (!confirm('Forget the found die outline?')) return;
+  if (!confirm('Forget the found outline?')) return;
   try { await post('/api/locate/clear'); LOC.align = null; $('#loc-badge').className = 'badge mut'; $('#loc-badge').textContent = 'NOT ALIGNED'; $('#loc-res').innerHTML = ''; } catch (_) { }
 });
 $('#loc-fill').addEventListener('click', () => {
   const a = LOC.align, inset = num($('#loc-inset').value) ?? 0.5;
+  if (S.shape === 'circle' || (a && a.shape === 'circle')) {
+    const D = a && a.shape === 'circle' ? a.diameter : num($('#rd-d').value);
+    if (!D) { toast('warn', 'Find the round outline first (or enter the Expected Ø).'); return; }
+    if (D - 2 * inset <= 0) { toast('error', 'Inset too large for this part.'); return; }
+    recipe.regions = [{ name: 'Disk', shape: 'circle', cx: 0, cy: 0, diameter: +(D - 2 * inset).toFixed(3) }];
+    $('#r-rot').value = 0;
+    if (!(a && a.shape === 'circle')) toast('info', 'No round outline yet: region uses the Expected Ø around the current work zero.');
+    renderRegions(); doEstimate(true); return;
+  }
   const W = a ? a.width : num($('#loc-w').value), H = a ? a.height : num($('#loc-h').value);
   if (!W || !H) { toast('warn', 'Find the silicon first (or enter its size).'); return; }
   recipe.regions = [{ name: 'Silicon', x0: +(-W / 2 + inset).toFixed(3), y0: +(-H / 2 + inset).toFixed(3), x1: +(W / 2 - inset).toFixed(3), y1: +(H / 2 - inset).toFixed(3) }];
@@ -1000,7 +1198,7 @@ const STANDARD = {
 function stdChecks() {
   const out = [];
   const m = S.m, l = S.l, a = LOC.align;
-  if (!a) out.push(['e', 'No die outline: do Die outline (corners / refine) and verify it with Trace outline first.']);
+  if (!a) out.push(['e', 'No outline: do Part outline (corners / edge points / refine) and verify it with Trace outline first.']);
   if (!m || !m.connected) out.push(['e', 'CNC not connected.']);
   else {
     if (!m.homed) out.push(['e', 'Machine not homed.']);
@@ -1009,8 +1207,8 @@ function stdChecks() {
   if (!l || !l.running) out.push(['e', 'Laser not connected.']);
   else {
     const lr = l.latest;
-    if (!lr || !lr.valid) out.push(['w', 'Laser has no reading here: put it over the die and set the standoff.']);
-    else if (lr.pos_pct < 25 || lr.pos_pct > 75) out.push(['w', `Laser is at ${fmt(lr.distance_mm, 2)} mm (${Math.round(lr.pos_pct)} % of range): set the standoff near mid-range on the die.`]);
+    if (!lr || !lr.valid) out.push(['w', 'Laser has no reading here: put it over the part and set the standoff.']);
+    else if (lr.pos_pct < 25 || lr.pos_pct > 75) out.push(['w', `Laser is at ${fmt(lr.distance_mm, 2)} mm (${Math.round(lr.pos_pct)} % of range): set the standoff near mid-range on the part.`]);
   }
   return out;
 }
@@ -1020,8 +1218,23 @@ $('#std-fill').addEventListener('click', async () => {
   const checks = stdChecks();
   $('#std-checks').innerHTML = checks.map(([k, t]) => `<div class="${k}">${k === 'e' ? '✕' : '!'} ${esc(t)}</div>`).join('') ||
     '<div style="color:var(--ok)">✓ Outline, homing, $1=255 and standoff all OK.</div>';
-  if (!a) { toast('warn', 'Make and verify the die outline first.'); return; }
+  if (!a) { toast('warn', 'Make and verify the outline first.'); return; }
   const inset = num($('#std-inset').value) ?? 0.5, pitch = num($('#std-pitch').value) || 1;
+  if (a.shape === 'circle') {
+    const D = a.diameter - 2 * inset;
+    if (D / 2 <= pitch) { toast('error', 'Inset too large for this part.'); return; }
+    const sn = $('#std-sn').value.trim();
+    writeRecipe({
+      name: `Disk map ${sn || ''} ${new Date().toISOString().slice(0, 10)}`.replace(/\s+/g, ' ').trim(), sample_id: sn, kind: 'sample',
+      regions: [{ name: 'Disk', shape: 'circle', cx: 0, cy: 0, diameter: +D.toFixed(3) }],
+      pitch_x: pitch, pitch_y: pitch, rotation_deg: 0,
+      notes: `Standard data collection. Round outline Ø ${fmt(a.diameter, 3)} mm (${a.source || ''} ${a.time || ''}), inset ${inset} mm.`,
+      ...STANDARD,
+    });
+    const j = await doEstimate(true);
+    if (j) toast('ok', `Standard data collection set: ${j.estimate.points.toLocaleString()} points, about ${dur(j.estimate.seconds)}. Preview, then Start.`);
+    return;
+  }
   const hx = a.width / 2 - inset, hy = a.height / 2 - inset;
   if (hx <= pitch || hy <= pitch) { toast('error', 'Inset too large for this die.'); return; }
   const sn = $('#std-sn').value.trim();
@@ -1049,7 +1262,7 @@ function resetRecipe() {
 }
 $('#fresh-go').addEventListener('click', async () => {
   const what = { recipe: $('#fresh-recipe').checked, map: $('#fresh-map').checked, outline: $('#fresh-outline').checked, corners: $('#fresh-corners').checked };
-  const names = Object.entries({ recipe: 'recipe & grid', map: 'map overlays', outline: 'die outline', corners: 'corners' }).filter(([k]) => what[k]).map(([, v]) => v);
+  const names = Object.entries({ recipe: 'recipe & grid', map: 'map overlays', outline: 'part outline', corners: 'corners / points' }).filter(([k]) => what[k]).map(([, v]) => v);
   if (!names.length) { toast('info', 'Tick what to clear first.'); return; }
   if (S.m && S.m.job && ['running', 'paused'].includes(S.m.job.status)) { toast('warn', 'A job is running: stop it first.'); return; }
   if (!confirm(`Clear: ${names.join(', ')}?\n\nSaved scans, work zero and the machine are not touched.`)) return;
@@ -1058,7 +1271,7 @@ $('#fresh-go').addEventListener('click', async () => {
   if (what.outline) {
     try { await post('/api/locate/clear'); LOC.align = null; $('#loc-badge').className = 'badge mut'; $('#loc-badge').textContent = 'NOT ALIGNED'; $('#loc-res').innerHTML = ''; } catch (_) { }
   }
-  if (what.corners) { S.corners = {}; saveCorners(); renderCorners(); }
+  if (what.corners) { S.corners = {}; saveCorners(); renderCorners(); S.round = { c: null, e: [] }; saveRound(); renderRound(); }
   Map2.request();
   toast('ok', `Cleared: ${names.join(', ')}.`);
 });
@@ -1167,12 +1380,13 @@ function metricRows(o) {
   const rw = (k, d, u) => (raw && raw[k] != null ? ` <span class="muted small">(raw ${fmt(raw[k], d)}${u})</span>` : '');
   const rad = (v) => (v != null ? fmt(v, 1) : '--');
   const r = [
-    ['Bow (signed)', o.bow_um != null ? `${fmt(o.bow_um, 2)} µm${rw('bow_um', 2, ' µm')}` : '--'], ['Shape', o.shape || '--'],
+    [o.bow_def === 'edge' ? 'Bow (centre vs edge)' : 'Bow (signed)', o.bow_um != null ? `${fmt(o.bow_um, 2)} µm${rw('bow_um', 2, ' µm')}` : '--'], ['Shape', o.shape || '--'],
     ['Warpage (PV after plane)', `${fmt(o.warpage_pv_um, 2)} µm${rw('warpage_pv_um', 2, ' µm')}`], ['RMS after plane', `${fmt(o.rms_um, 2)} µm${rw('rms_um', 2, ' µm')}`],
     ['Tilt', `${fmt(o.tilt_mrad, 3)} mrad @ ${fmt(o.tilt_dir_deg, 0)}°`], ['Slope X / Y', `${fmt(o.slope_x_um_per_mm, 3)} / ${fmt(o.slope_y_um_per_mm, 3)} µm/mm`],
     ['Radius X / Y (+ = dome)', `${rad(o.radius_x_m)} / ${rad(o.radius_y_m)} m${raw ? ` <span class="muted small">(raw ${rad(raw.radius_x_m)} / ${rad(raw.radius_y_m)} m)</span>` : ''}`],
     ['Twist', o.twist_um != null ? `${fmt(o.twist_um, 2)} µm` : '--'], ['Valid points', `${o.n_valid} / ${o.n_points ?? o.n_valid}`],
   ];
+  if (o.scan_diameter_mm != null) r.splice(1, 0, ['Scanned area', `round, Ø ${fmt(o.scan_diameter_mm, 2)} mm`]);
   return `<dl class="kv">${r.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
 }
 /* rename a measurement: only the display name changes; the session id / folder stay, so baselines and compares still work */
@@ -1200,9 +1414,13 @@ function wireRename(m) {
 }
 function showLocateSession(j) {
   const m = j.meta, f = (j.results && j.results.locate) || null;
-  const rows = f ? [['Source', f.source || '--'], ['Centre (machine)', f.center_machine ? `${fmt(f.center_machine[0], 3)}, ${fmt(f.center_machine[1], 3)}` : '--'],
+  const rows = f && f.shape === 'circle' ? [['Source', esc(f.source || '--')], ['Centre (machine)', f.center_machine ? `${fmt(f.center_machine[0], 3)}, ${fmt(f.center_machine[1], 3)}` : '--'],
+    ['Diameter', `${fmt(f.diameter, 3)} mm`], ['Points vs circle', `${f.n_points} edges · RMS ${fmt(f.rms_mm, 3)} · worst ${fmt(f.worst_mm, 3)} mm · cover ${fmt(f.coverage_deg, 0)}°`]] : f ? [['Source', f.source || '--'], ['Centre (machine)', f.center_machine ? `${fmt(f.center_machine[0], 3)}, ${fmt(f.center_machine[1], 3)}` : '--'],
     ['Size', `${fmt(f.width, 3)} × ${fmt(f.height, 3)} mm`], ['Rotation', `${fmt(f.angle_deg, 3)}°`], ['Edge angle spread', `${fmt(f.angle_spread_deg, 3)}°`]] : [];
-  if (f && f.change_from_previous_mm) rows.push(['Moved vs previous outline', `centre ${fmt(f.change_from_previous_mm.centre[0], 3)}, ${fmt(f.change_from_previous_mm.centre[1], 3)} · size ${fmt(f.change_from_previous_mm.size[0], 3)} / ${fmt(f.change_from_previous_mm.size[1], 3)} mm`]);
+  if (f && f.change_from_previous_mm) rows.push(['Moved vs previous outline', f.shape === 'circle'
+    ? `centre ${fmt(f.change_from_previous_mm.centre[0], 3)}, ${fmt(f.change_from_previous_mm.centre[1], 3)} · Ø ${fmt(f.change_from_previous_mm.diameter, 3)} mm`
+    : `centre ${fmt(f.change_from_previous_mm.centre[0], 3)}, ${fmt(f.change_from_previous_mm.centre[1], 3)} · size ${fmt(f.change_from_previous_mm.size[0], 3)} / ${fmt(f.change_from_previous_mm.size[1], 3)} mm`]);
+  if (f && f.notes && f.notes.length) rows.push(['Note', f.notes.map(esc).join('; ')]);
   $('#s-detail').innerHTML = `
     <div class="sec-h">${nameHead(m)}<span class="badge ${m.status === 'done' ? 'ok' : 'err'}">${esc(m.status)}</span></div>${origLine(m)}
     <div class="small muted">${esc(m.created)} · edge profiles · ${j.n_points} readings</div>
@@ -1293,6 +1511,9 @@ function showSession(j) {
     } catch (_) { }
   };
   S.rv.data = j;
+  const radial = regs.some((r) => r.radial);
+  $('#rv-kind [data-v="radial"]').classList.toggle('hidden', !radial);
+  if (!radial && S.rv.kind === 'radial') { S.rv.kind = '2d'; $$('#rv-kind button').forEach((x) => x.classList.toggle('on', x.dataset.v === '2d')); }
   if (S.centerView === 'results') drawResults();
 }
 
@@ -1325,6 +1546,24 @@ function drawResults() {
     const h0 = d.length ? +d[0].height_mm : 0;
     traces = [{ x: d.map((r) => +r.t / 60), y: d.map((r) => (+r.height_mm - h0) * 1000), mode: 'lines+markers', line: { color: css('--accent') }, name: 'drift point' }];
     Plotly.react(el, traces, { ...layout, xaxis: { title: 'minutes from start', gridcolor: grid }, yaxis: { title: 'height change (µm)', gridcolor: grid } }, cfg);
+    return;
+  }
+  if (S.rv.kind === 'radial' && !j.compare) {
+    const rr = (res.regions || []).filter((r) => r.ok && r.radial);
+    if (!rr.length) { $('#rv-title').textContent += ' · Radial is for round scans'; Plotly.purge(el); return; }
+    const pal = [css('--accent'), css('--warn'), css('--ok'), css('--err')];
+    traces = [];
+    rr.forEach((g, i) => {
+      const p = g.radial, col = pal[i % pal.length], nm = rr.length > 1 ? `${g.region}: ` : '';
+      traces.push({ x: p.r_mm, y: p.max_um, mode: 'lines', line: { width: 0 }, hoverinfo: 'skip', showlegend: false });
+      traces.push({ x: p.r_mm, y: p.min_um, mode: 'lines', line: { width: 0 }, fill: 'tonexty', fillcolor: 'rgba(127,127,127,0.18)', name: `${nm}ring min–max`, hoverinfo: 'skip' });
+      traces.push({ x: p.r_mm, y: p.mean_um, mode: 'lines+markers', line: { color: col, width: 2 }, marker: { size: 6 }, name: `${nm}ring mean`, customdata: p.n,
+        hovertemplate: 'r %{x:.2f} mm<br><b>%{y:.2f} µm</b><br>%{customdata} points<extra></extra>' });
+      if (p.fit_um) traces.push({ x: p.r_mm, y: p.fit_um, mode: 'lines', line: { color: col, width: 1.5, dash: 'dash' }, name: `${nm}bow fit (${fmt(g.bow_um, 2)} µm)`, hoverinfo: 'skip' });
+    });
+    $('#rv-title').textContent += ' · height round rings vs distance from the centre (0 = outermost ring)';
+    Plotly.react(el, traces, { ...layout, xaxis: { title: 'distance from the centre (mm)', gridcolor: grid, zerolinecolor: grid, rangemode: 'tozero' },
+      yaxis: { title: 'height vs edge ring (µm), tilt removed', gridcolor: grid, zerolinecolor: grid }, legend: { orientation: 'h', y: 1.08 } }, cfg);
     return;
   }
   const cs = 'Viridis';

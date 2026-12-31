@@ -391,8 +391,8 @@ async def scan_estimate(request: Request):
     wco = S.machine.g.wco
     outlines = []
     for g in r["regions"]:
-        corners = [(g["x0"], g["y0"]), (g["x1"], g["y0"]), (g["x1"], g["y1"]), (g["x0"], g["y1"])]
-        outlines.append({"name": g["name"], "pts": [[round(x * _m.cos(th) - y * _m.sin(th) + wco[0], 4),
+        corners = scan.region_outline(g, 72)
+        outlines.append({"name": g["name"], "shape": g.get("shape") or "rect", "pts": [[round(x * _m.cos(th) - y * _m.sin(th) + wco[0], 4),
                                                       round(x * _m.sin(th) + y * _m.cos(th) + wco[1], 4)] for x, y in corners]})
     return ok(estimate=est, errors=p["errors"], z_mach=p["z_mach"], outlines=outlines,
               points=[[round(q["x"], 4), round(q["y"], 4), round(q["xm"], 4), round(q["ym"], 4)] for q in p["points"][:40000]])
@@ -429,6 +429,28 @@ async def locate_manual(request: Request):
 async def locate_refine(request: Request):
     b = await request.json()
     job = locate.start_refine(S.machine, S.laser, S.bus, b)
+    return ok(job=job.snapshot())
+
+
+@app.post("/api/locate/round/manual")
+async def locate_round_manual(request: Request):
+    b = await request.json()
+    fit = await asyncio.to_thread(locate.manual_circle, S.machine, S.bus, b.get("centre"), b.get("edge") or [],
+                                  {"diameter": b.get("diameter")})
+    return ok(fit=fit)
+
+
+@app.post("/api/locate/round/find")
+async def locate_round_find(request: Request):
+    b = await request.json()
+    job = locate.start_find_round(S.machine, S.laser, S.bus, b)
+    return ok(job=job.snapshot())
+
+
+@app.post("/api/locate/round/refine")
+async def locate_round_refine(request: Request):
+    b = await request.json()
+    job = locate.start_refine_round(S.machine, S.laser, S.bus, b)
     return ok(job=job.snapshot())
 
 

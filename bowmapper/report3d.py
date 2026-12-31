@@ -6,7 +6,7 @@ in the same frame and with the same fits as analysis.surface_metrics(). So, by c
 
   PV of the Cleaned surface        == warpage_pv_um
   PV of the Leveled surface        == raw.warpage_pv_um   (or warpage_pv_um when nothing was cleaned)
-  bow-fit centre - mean of corners == bow_um
+  bow-fit centre - mean of corners == bow_um   (round regions: mean of 4 points on the edge circle)
   RMS of the Bow off surface       == quad_fit_rms_um
 
 check_layers() asserts these; the report refuses to build if any of them fails.
@@ -38,8 +38,9 @@ TOL_UM = 1e-6
 
 
 # ------------------------------------------------------------------ data
-def _region_grid(raw_rows: list[dict], cl_rows: list[dict]) -> dict | None:
-    """Grid layers for one region, or None when it is not a 2-D grid (line scan, point list)."""
+def _region_grid(raw_rows: list[dict], cl_rows: list[dict], circle: tuple | None = None) -> dict | None:
+    """Grid layers for one region, or None when it is not a 2-D grid (line scan, point list).
+    circle = (cx, cy, r) for a round region: bow points are the centre and 4 points on its edge."""
     try:
         ij = [(int(p["iy"]), int(p["ix"])) for p in cl_rows]
     except (KeyError, ValueError, TypeError):
@@ -60,6 +61,8 @@ def _region_grid(raw_rows: list[dict], cl_rows: list[dict]) -> dict | None:
     plane_r = lambda x, y: pr[0] * x + pr[1] * y + pr[2]
     cx, cy = (xc.max() + xc.min()) / 2, (yc.max() + yc.min()) / 2
     hx, hy = (xc.max() - xc.min()) / 2, (yc.max() - yc.min()) / 2
+    if circle:
+        cx, cy, R = (float(v) for v in circle)
     A = lambda x, y: np.c_[np.ones_like(x), x - cx, y - cy, (x - cx) ** 2, (x - cx) * (y - cy), (y - cy) ** 2]
     q, *_ = np.linalg.lstsq(A(xc, yc), hc, rcond=None)
     fit = lambda x, y: A(np.atleast_1d(x), np.atleast_1d(y)) @ q
@@ -96,15 +99,19 @@ def _region_grid(raw_rows: list[dict], cl_rows: list[dict]) -> dict | None:
     ys = [round(float(np.mean(r)), 4) if r else None for r in rowy]
     if any(v is None for v in xs + ys):
         return None   # a planned row or column with no position at all: not a regular grid
-    corners = [(cx + sx * hx, cy + sy * hy) for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1))]
-    bow = {"centre": [round(float(cx), 4), round(float(cy), 4), um(fit(cx, cy)[0] - plane_c(cx, cy))],
+    if circle:   # the same mean surface_metrics() takes round the edge: 4 points 90 deg apart give it exactly
+        corners = [(cx + R, cy), (cx, cy + R), (cx - R, cy), (cx, cy - R)]
+    else:
+        corners = [(cx + sx * hx, cy + sy * hy) for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1))]
+    bow = {"kind": "edge" if circle else "corners", "centre": [round(float(cx), 4), round(float(cy), 4), um(fit(cx, cy)[0] - plane_c(cx, cy))],
            "corners": [[round(float(x), 4), round(float(y), 4), um(fit(x, y)[0] - plane_c(x, y))] for x, y in corners],
            "centre_raw": um(fit(cx, cy)[0] - hmin),
            "corners_raw": [um(fit(x, y)[0] - hmin) for x, y in corners]}
     t = [float(p["t"]) for p in raw_rows if analysis._isnum(p.get("t"))]
     sd = [float(p["std_um"]) for p in raw_rows if analysis._isnum(p.get("std_um"))]
     return {"x": xs, "y": ys, "flag": flag, "bow": bow, **L,
-            "frame": "die (u, v)" if die else "work (x, y)",
+            "frame": "die (u, v)" if die else "work (x, y)", "round": bool(circle),
+            "diameter": round(2 * R, 3) if circle else None,
             "n_grid": [nx, ny], "n_valid": int(len(hc)), "n_cells": len(cl_rows),
             "scan_min": (max(t) - min(t)) / 60 if len(t) > 1 else None,
             "noise_um": float(np.median(sd)) if sd else None,
@@ -130,7 +137,7 @@ def check_layers(g: dict, m: dict) -> list[str]:
         b = g["bow"]
         got = b["centre"][2] - sum(c[2] for c in b["corners"]) / 4
         if not near(got, m["bow_um"]):
-            bad.append(f"bow fit centre-corners {got:.3f} != bow_um {m['bow_um']:.3f}")
+            bad.append(f"bow fit centre-{b.get('kind', 'corners')} {got:.3f} != bow_um {m['bow_um']:.3f}")
     if "quad_fit_rms_um" in m and not near(rms("flat"), m["quad_fit_rms_um"]):
         bad.append(f"Bow off RMS {rms('flat'):.3f} != quad_fit_rms_um {m['quad_fit_rms_um']:.3f}")
     if not near(rms("clean"), m["rms_um"]):
@@ -169,10 +176,11 @@ def _chips(g: dict, m: dict, cleaned: bool) -> list[list[str]]:
     if m.get("radius_x_m") is not None:
         c.append(["Radius", f"X {_sg(m['radius_x_m'])} m · Y {_sg(m.get('radius_y_m'))} m", "+ = dome"])
     if "twist_um" in m:
-        c.append(["Twist", f"{_sg(m['twist_um'])} µm", "xy term at the corners"])
+        c.append(["Twist", f"{_sg(m['twist_um'])} µm", "xy term on the edge" if g.get("round") else "xy term at the corners"])
     c += [["Slope X", f"{_f(m['slope_x_um_per_mm'], 2)} µm/mm", ""], ["Slope Y", f"{_f(m['slope_y_um_per_mm'], 2)} µm/mm", ""],
           ["Grid", f"{g['n_grid'][0]} × {g['n_grid'][1]}", f"{g['pitch'][0]} × {g['pitch'][1]} mm"],
-          ["Area", f"{_f(m['extent_mm'][0], 2)} × {_f(m['extent_mm'][1], 2)} mm", g["frame"]],
+          (["Area", f"Ø {_f(g['diameter'], 2)} mm", "round, " + g["frame"]] if g.get("round") else
+           ["Area", f"{_f(m['extent_mm'][0], 2)} × {_f(m['extent_mm'][1], 2)} mm", g["frame"]]),
           ["Points", f"{g['n_valid']} of {g['n_cells']}", "valid"]]
     if g["noise_um"] is not None:
         c.append(["Noise", f"{_f(g['noise_um'], 2)} µm", "median σ per point"])
@@ -185,8 +193,10 @@ def _notes(g: dict, m: dict, corr: dict, region: str, flags: dict) -> list[str]:
            f"({_f(m['tilt_mrad'], 2)} mrad toward {_f(m['tilt_dir_deg'], 0)}° from +X). It is removed from every number except Raw range."]
     if "bow_um" in m:
         cxp, cyp = m.get("curv_x_per_m"), m.get("curv_y_per_m")
+        where = (f"its mean round the edge of the scanned circle (Ø {_f(g['diameter'], 2)} mm)" if g.get("round")
+                 else "the mean of its four corners")
         s = (f"<b>Bow:</b> {_sg(m['bow_um'])} µm, {e(m['shape'])}. The 2nd-order fit's centre sits {_f(abs(m['bow_um']))} µm "
-             f"{'above' if m['bow_um'] > 0 else 'below'} the mean of its four corners")
+             f"{'above' if m['bow_um'] > 0 else 'below'} {where}")
         if m.get("radius_x_m") is not None and m.get("radius_y_m") is not None:
             s += f"; radius {_sg(m['radius_x_m'])} m along X, {_sg(m['radius_y_m'])} m along Y"
         s += "."
@@ -251,6 +261,7 @@ def build(sess: Session) -> tuple[str, dict]:
     if meta.get("status") == "running":
         raise Refused("The scan is still running.")
     res = scan.analyze_session(sess)
+    circles = analysis.round_regions(sess.recipe().get("regions"))
     _, base_pts, drift_correct, clean = scan.session_inputs(sess)
     raw_pts, pts, corr = analysis.prepare(sess.points(), sess.drift(), base_pts, drift_correct, clean)
     regions = []
@@ -259,7 +270,8 @@ def build(sess: Session) -> tuple[str, dict]:
             continue
         name = m["region"]
         g = _region_grid([p for p in raw_pts if (p.get("region") or "Region") == name],
-                         [p for p in pts if (p.get("region") or "Region") == name])
+                         [p for p in pts if (p.get("region") or "Region") == name],
+                         circles.get(name) if m.get("region_shape") == "circle" else None)
         if g is None:
             continue
         bad = check_layers(g, m)
@@ -410,13 +422,14 @@ function traces() {
     t.push(solid(raw ? D.fit_raw : D.dome, '#ff6fa8', state.srf ? 0.6 : 0.85, 'Bow fit'));
     const cz = raw ? B.centre_raw : B.centre[2], kz = raw ? B.corners_raw : B.corners.map((c) => c[2]), km = kz.reduce((a, b) => a + b, 0) / 4;
     t.push({ type: 'scatter3d', mode: 'markers', x: [B.centre[0], ...B.corners.map((c) => c[0])], y: [B.centre[1], ...B.corners.map((c) => c[1])], z: [cz, ...kz],
-      text: ['Bow fit, centre', 'Bow fit, corner', 'Bow fit, corner', 'Bow fit, corner', 'Bow fit, corner'],
+      text: ['Bow fit, centre', ...B.corners.map(() => B.kind === 'edge' ? 'Bow fit, edge' : 'Bow fit, corner')],
       marker: { size: 5, color: '#ff6fa8', symbol: 'diamond', line: { color: '#000', width: 1 } }, hovertemplate: '%{text}<br>X %{x:.2f} Y %{y:.2f}<br>%{z:.1f} µm<extra></extra>' });
     if (!raw) {
       t.push(lvl(km, '#ff6fa8', 0.12));
       t.push({ type: 'scatter3d', mode: 'lines', x: [B.centre[0], B.centre[0]], y: [B.centre[1], B.centre[1]], z: [km, cz], line: { color: '#ff6fa8', width: 6 }, hoverinfo: 'skip' });
-      an(B.centre[0], B.centre[1], cz, `<b>Bow ${sg(M.bow_um)} µm</b> (centre − corners)`, '#ff8fbd', cz >= km ? -95 : 95, -150, 14);
-      an(B.corners[1][0], B.corners[1][1], kz[1], `Corner mean ${sg(km)} µm`, '#ff8fbd', cz >= km ? 30 : -30);
+      const edge = B.kind === 'edge';
+      an(B.centre[0], B.centre[1], cz, `<b>Bow ${sg(M.bow_um)} µm</b> (centre − ${edge ? 'edge' : 'corners'})`, '#ff8fbd', cz >= km ? -95 : 95, -150, 14);
+      an(B.corners[1][0], B.corners[1][1], kz[1], `${edge ? 'Edge' : 'Corner'} mean ${sg(km)} µm`, '#ff8fbd', cz >= km ? 30 : -30);
     } else an(B.centre[0], B.centre[1], cz, `<b>Bow ${sg(M.bow_um)} µm</b> (tilt removed)`, '#ff8fbd', -40, 0, 14);
   }
   if (state.pv) {

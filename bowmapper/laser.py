@@ -465,6 +465,14 @@ class SimLaser(LaserBase):
     ROLL_DROP = 0.45
     DOME_UM = 100.0
     DIE_TILT_UM_PER_MM = 0.15
+    # A round part on the bare plate, clear of the board: a 2" disk, 0.6 mm thick, slightly
+    # domed, with a narrow bevel round its top edge (so its flat top is DISK_R - DISK_BEVEL).
+    DISK_C = (75.0, 95.0)
+    DISK_R = 25.4
+    DISK_T = 0.6
+    DISK_BEVEL = 0.15
+    DISK_BEVEL_DROP = 0.25
+    DISK_DOME_UM = 15.0
 
     def __init__(self, cfg, bus, position_fn):
         super().__init__(cfg, bus)
@@ -488,6 +496,11 @@ class SimLaser(LaserBase):
         v = -dx * math.sin(a) + dy * math.cos(a)
         bw, bh, btop = self.BOARD
         if abs(u) > bw / 2 or abs(v) > bh / 2:
+            rho = math.hypot(x - self.DISK_C[0], y - self.DISK_C[1])
+            if rho <= self.DISK_R:                        # the round part
+                top_r = self.DISK_R - self.DISK_BEVEL
+                top = z + self.DISK_T + self.DISK_DOME_UM / 1000 * (1 - (min(rho, top_r) / top_r) ** 2)
+                return top if rho <= top_r else top - self.DISK_BEVEL_DROP * (rho - top_r) / self.DISK_BEVEL
             return z                                      # bare plate
         sw, sh, stop = self.SI
         p, q = u / (sw / 2), v / (sh / 2)
